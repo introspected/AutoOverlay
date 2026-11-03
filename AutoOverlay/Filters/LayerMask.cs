@@ -50,11 +50,13 @@ namespace AutoOverlay.Filters
         private PlaneChannel planeChannel;
         private Rectangle canvas;
         private Rectangle union;
+        private string pixelType;
 
         protected override void Initialize(AVSValue args)
         {
             var vi = Child.GetVideoInfo();
             vi.pixel_type = ColorSpaces.CS_Y8.ChangeBitDepth(vi.pixel_type.GetBitDepth());
+            pixelType = vi.pixel_type.GetName();
             SetVideoInfo(ref vi);
             planeChannel = vi.pixel_type.GetPlaneChannels().First();
             union = Layers.Aggregate(Rectangle.Union);
@@ -68,7 +70,7 @@ namespace AutoOverlay.Filters
         protected override void AfterInitialize()
         {
             currentLayer = Layers[LayerIndex];
-            white = AvsUtils.GetBlankClip(Child.Dynamic().ConvertToY(), true);
+            white = AvsUtils.InitClip(Child.Dynamic(), pixelType: pixelType, color: 0xFF8080);
         }
 
         protected override VideoFrame GetFrame(int n)

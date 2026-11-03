@@ -8,7 +8,6 @@ namespace AutoOverlay
     public class ColorRangeMask : AvisynthFilter
     {
         private int low, high;
-        private int max;
         private bool realPlanar;
         private bool hdr;
         private bool greyMask;

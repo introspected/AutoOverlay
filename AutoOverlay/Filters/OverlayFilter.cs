@@ -22,7 +22,7 @@ namespace AutoOverlay
         private static ConcurrentDictionary<string, OverlayFilter> Filters { get; } = new();
         public string FilterId { get; }
 
-        private LinkedList<Clip> attached;
+        private List<Clip> attached;
 
         protected OverlayFilter()
         {
@@ -38,7 +38,7 @@ namespace AutoOverlay
         public void Attach(Clip clip)
         {
             attached ??= [];
-            attached.AddLast(clip);
+            attached.Add(clip);
         }
 
         public static T FindFilter<T>(string filterId) where T : OverlayFilter => Filters[filterId] as T;
@@ -147,6 +147,8 @@ namespace AutoOverlay
         {
             if (clip == null)
                 return null;
+            if (!crop.IsEmpty && resizeFunc.StartsWith("simd", StringComparison.OrdinalIgnoreCase))
+                resizeFunc = resizeFunc.Substring(4);
             var dynamic = clip.Dynamic();
             if (warp is { IsEmpty: false })
                 dynamic = dynamic.Warp(warp.ToArray(), relative: true,

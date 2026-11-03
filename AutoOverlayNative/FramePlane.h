@@ -45,8 +45,9 @@ public:
     array<FramePlane>^ Split(int count)
     {
 	    const auto minHeight = height / count;
-        auto planes = gcnew array<FramePlane>(count);
-        for (auto i = 0; i < count; i++)
+		const auto length = minHeight == 0 ? 1 : height / minHeight + (height % minHeight == 0 ? 0 : 1);
+        auto planes = gcnew array<FramePlane>(length);
+        for (auto i = 0; i < length; i++)
         {
             auto plane = gcnew FramePlane();
             plane->pointer = static_cast<unsigned char*>(pointer) + minHeight * stride * byteDepth * i;
@@ -55,7 +56,7 @@ public:
             plane->pixelSize = pixelSize;
             plane->width = width;
             plane->row = row;
-            plane->height = i == count - 1 ? height - minHeight * i : minHeight;
+            plane->height = i == length - 1 ? height - minHeight * i : minHeight;
             plane->stride = stride;
             planes->SetValue(plane, i);
         }
@@ -112,7 +113,7 @@ public:
         framePlane->row = roi.Width * pixelSize;
         framePlane->height = roi.Height;
         framePlane->stride = stride;
-        framePlane->pointer = static_cast<unsigned char*>(pointer) + (roi.Left + roi.Top * stride) * byteDepth;
+        framePlane->pointer = static_cast<unsigned char*>(pointer) + (roi.Left * pixelSize + roi.Top * stride) * byteDepth;
         return *framePlane;
     }
 
@@ -131,7 +132,7 @@ public:
         framePlane->row = framePlane->width * pixelSize;
         framePlane->height = height - top - bottom;
         framePlane->stride = stride;
-        framePlane->pointer = static_cast<unsigned char*>(pointer) + (left + top * stride) * byteDepth;
+        framePlane->pointer = static_cast<unsigned char*>(pointer) + (left * pixelSize + top * stride) * byteDepth;
         return *framePlane;
     }
 
@@ -443,7 +444,8 @@ private:
         height = frame->GetHeight(planeChannel->Plane) - crop.Top - crop.Height;
         stride = frame->GetPitch(planeChannel->Plane) / byteDepth;
         auto ptr = read ? frame->GetReadPtr(planeChannel->Plane) : frame->GetWritePtr(planeChannel->Plane);
-        pointer = static_cast<unsigned char*>(ptr.ToPointer()) + (planeChannel->ChannelOffset + crop.Left + crop.Top * stride) * byteDepth;
+        auto offset = (planeChannel->ChannelOffset + crop.Left * pixelSize + crop.Top * stride) * byteDepth;
+        pointer = static_cast<unsigned char*>(ptr.ToPointer()) + offset;
     }
 
     void InitRoi(PlaneChannel^ planeChannel, VideoFrame^ frame, bool read, Rectangle roi)
@@ -456,7 +458,8 @@ private:
         height = roi.Height;
         stride = frame->GetPitch(planeChannel->Plane) / byteDepth;
         auto ptr = read ? frame->GetReadPtr(planeChannel->Plane) : frame->GetWritePtr(planeChannel->Plane);
-        pointer = static_cast<unsigned char*>(ptr.ToPointer()) + (planeChannel->ChannelOffset + roi.Left + roi.Top * stride) * byteDepth;
+        auto offset = (planeChannel->ChannelOffset + roi.Left * pixelSize + roi.Top * stride) * byteDepth;
+        pointer = static_cast<unsigned char*>(ptr.ToPointer()) + offset;
     }
 
     template <typename TColor> void Fill(int color, OverlayType mode)

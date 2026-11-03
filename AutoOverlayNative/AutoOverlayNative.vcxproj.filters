@@ -72,9 +72,6 @@
     <ClInclude Include="ManagedInterpolator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="DeterministicEngine.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="Lut.h">
       <Filter>Header Files</Filter>
     </ClInclude>

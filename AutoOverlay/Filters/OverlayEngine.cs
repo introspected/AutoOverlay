@@ -1,4 +1,9 @@
-﻿using System;
+﻿using AutoOverlay;
+using AutoOverlay.AviSynth;
+using AutoOverlay.Forms;
+using AutoOverlay.Overlay;
+using AvsFilterNet;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -8,20 +13,15 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using AutoOverlay;
-using AutoOverlay.AviSynth;
-using AutoOverlay.Forms;
-using AutoOverlay.Overlay;
-using AvsFilterNet;
 
 [assembly: AvisynthFilterClass(
     typeof(OverlayEngine),
     nameof(OverlayEngine),
     "cc[SourceMask]c[OverlayMask]c[StatFile]s[Preset]s" +
-    "[SceneBuffer]i[ShakeBuffer]i[Stabilize]b[Scan]b[Correction]b" +
+    "[SceneBuffer]i[ShakeBuffer]i[Stabilize]b[Scan]b[Correction]b[SelfCheckInterval]i" +
     "[FrameDiffTolerance]f[FrameAreaTolerance]f[SceneDiffTolerance]f[SceneAreaTolerance]f[FrameDiffBias]f[MaxDiff]f" +
-    "[LegacyMode]b[BackwardFrames]i[ForwardFrames]i[MaxDiffIncrease]f[ScanDistance]i[ScanScale]f[StickLevel]f[StickDistance]f" +
-    "[Configs]c[Presize]s[Resize]s[Rotate]s[Editor]b[Mode]s[ColorAdjust]i[SceneFile]s[SceneClips]c*[SIMD]b[Debug]b",
+    "[StickLevel]f[StickDistance]f[Configs]c[Presize]s[Resize]s[Rotate]s[Editor]b[Mode]s[ColorAdjust]i[SceneFile]s[SceneClips]c*" +
+    "[SIMD]b[Debug]b[DebugLog]s",
     OverlayConst.DEFAULT_MT_MODE)]
 namespace AutoOverlay
 {
@@ -36,18 +36,20 @@ namespace AutoOverlay
                 {
                     [nameof(SceneBuffer)] = _ => 10,
                     [nameof(ShakeBuffer)] = _ => 1,
+                    [nameof(SelfCheckInterval)] = _ => 0,
                     [nameof(FrameDiffTolerance)] = _ => 10,
                     [nameof(SceneDiffTolerance)] = _ => 75,
                     [nameof(MaxDiff)] = _ => 20,
                 },
                 [OverlayEnginePreset.Medium] = new()
                 {
-                    // defaults
+                    [nameof(SelfCheckInterval)] = e => e.SceneFile == null ? 50 : 0,
                 },
                 [OverlayEnginePreset.High] = new()
                 {
-                    [nameof(SceneBuffer)] = _ => 20,
+                    [nameof(SceneBuffer)] = _ => 50,
                     [nameof(ShakeBuffer)] = _ => 3,
+                    [nameof(SelfCheckInterval)] = e => e.SceneFile == null ? 30 : 100,
                     [nameof(FrameDiffTolerance)] = _ => 5,
                     [nameof(SceneDiffTolerance)] = _ => 25,
                     [nameof(MaxDiff)] = _ => 10,
@@ -76,7 +78,7 @@ namespace AutoOverlay
         public OverlayEnginePreset Preset { get; private set; } = OverlayEnginePreset.Medium;
 
         [AvsArgument(Min = 0, Max = 1000)]
-        public int SceneBuffer { get; private set; } = 15; // frames
+        public int SceneBuffer { get; private set; } = 30; // frames
 
         [AvsArgument(Min = 0, Max = 100)]
         public int ShakeBuffer { get; private set; } = 2; // frames
@@ -90,43 +92,26 @@ namespace AutoOverlay
         [AvsArgument]
         public bool Correction { get; private set; } = true;
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
+        public int SelfCheckInterval { get; private set; } // frames
+
+        [AvsArgument(Min = 0)]
         public double FrameDiffTolerance { get; private set; } = 7; // %
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
         public double FrameAreaTolerance { get; private set; } = 0.2; // %
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
         public double SceneDiffTolerance { get; private set; } = 50; // %
 
-        [AvsArgument]
-        public double SceneAreaTolerance { get; private set; } = 0.5; // %
+        [AvsArgument(Min = 0)]
+        public double SceneAreaTolerance { get; private set; } = 1; // %
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
         public double FrameDiffBias { get; private set; } = 1.5;
 
         [AvsArgument(Min = 0)]
         public double MaxDiff { get; set; } = 15;
-
-        #region Legacy
-        [AvsArgument]
-        public bool LegacyMode { get; set; }
-
-        [AvsArgument(Min = 0, Max = 100)]
-        public int BackwardFrames { get; set; } = 3;
-
-        [AvsArgument(Min = 0, Max = 100)]
-        public int ForwardFrames { get; set; } = 3;
-
-        [AvsArgument(Min = 0)]
-        public double MaxDiffIncrease { get; private set; } = 1;
-
-        [AvsArgument(Min = 0)]
-        public int ScanDistance { get; private set; } = 0;
-
-        [AvsArgument(Min = 0)]
-        public double ScanScale { get; private set; } = 3;
-        #endregion
 
         [AvsArgument(Min = 0, Max = 10)]
         public double StickLevel { get; set; } = 0;
@@ -166,6 +151,12 @@ namespace AutoOverlay
 
         [AvsArgument]
         public override bool Debug { get; protected set; }
+
+        [AvsArgument]
+        public string DebugLog { get; private set; }
+
+        internal double PredictionNoiseTolerance { get; } = 3;
+
         #endregion
 
         public IOverlayStat OverlayStat { get; private set; }
@@ -176,7 +167,7 @@ namespace AutoOverlay
         public Clip sourcePrepared;
         public Clip overlayPrepared;
 
-        private readonly OverlayCache cache;
+        private OverlayPredictor predictor;
 
         public event EventHandler<FrameEventArgs> CurrentFrameChanged;
 
@@ -188,9 +179,11 @@ namespace AutoOverlay
 
         public HashSet<int> KeyFrames { get; } = new();
 
-        private int framesTotal;
+        internal int framesTotal;
 
         private MinMax[][][] sceneClipRanges;
+
+        private (int First, int Last, int[] Frames)[] sceneClipFrames;
 
         private PlaneChannel[] planeChannels;
 
@@ -215,11 +208,6 @@ namespace AutoOverlay
             HorizontalStick, VerticalStick, CenterStick, OriginalSize
         ];
 
-        public OverlayEngine()
-        {
-            cache = new(this);
-        }
-
         protected override void AfterInitialize()
         {
             FrameDiffTolerance /= 100;
@@ -227,7 +215,8 @@ namespace AutoOverlay
             SceneDiffTolerance /= 100;
             SceneAreaTolerance /= 100;
 
-            var cacheSize = SceneBuffer * 2 + 1;
+            // Preserve the small ShakeBuffer verification halo at a buffered cut.
+            var cacheSize = (SceneBuffer + Math.Max(1, ShakeBuffer - 1)) * 2 + 1;
             Source = Source.Dynamic().Cache(cacheSize);
             Overlay = Overlay.Dynamic().Cache(cacheSize);
             SourceMask = SourceMask?.Dynamic()?.Cache(cacheSize);
@@ -254,7 +243,7 @@ namespace AutoOverlay
             sourcePrepared = Prepare(Source);
             overlayPrepared = Prepare(Overlay);
 
-            OverlayStat = new FileOverlayStat(StatFile, SrcInfo.Size, OverInfo.Size);
+            OverlayStat = new FileOverlayStat(StatFile, SrcInfo.Size, OverInfo.Size).Cached();
 
             var vi = GetVideoInfo();
             framesTotal = vi.num_frames = Math.Min(SrcInfo.FrameCount, OverInfo.FrameCount);
@@ -269,6 +258,7 @@ namespace AutoOverlay
 
                 planeChannels = SrcInfo.ColorSpace.GetPlaneChannels();
                 sceneClipRanges = new MinMax[SceneClips.Length][][];
+                sceneClipFrames = new (int First, int Last, int[] Frames)[SceneClips.Length];
                 for (var i = 0; i < SceneClips.Length; i++)
                     sceneClipRanges[i] = new MinMax[framesTotal][];
             } 
@@ -316,9 +306,6 @@ namespace AutoOverlay
                 thread.Start();
                 Thread.Sleep(500);
             }
-            ScanScale /= 1000;
-            if (PanScanMode)
-                Stabilize = false;
         }
 
         private Clip Prepare(Clip clip)
@@ -352,54 +339,15 @@ namespace AutoOverlay
 
             for (var k = 0; k < SceneClips.Length; k++)
             {
-                var sceneClip = SceneClips[k];
-                var frameRanges = sceneClipRanges[k];
-                var sceneStart = Enumerable.Range(0, n + 1).Reverse().FirstOrDefault(p => KeyFrames.Contains(p));
+                // Walk backwards directly: LINQ Reverse buffers the entire 0..n range.
+                var sceneStart = n;
+                while (sceneStart > 0 && !KeyFrames.Contains(sceneStart))
+                    sceneStart--;
                 var sceneEnd = Enumerable.Range(n + 1, framesTotal - n - 1).FirstOrDefault(p => KeyFrames.Contains(p)) - 1;
                 if (sceneEnd == -1)
                     sceneEnd = framesTotal - 1;
 
-                (int frame, double val)[] minimums = new (int, double)[planeChannels.Length];
-                (int frame, double val)[] maximums = new (int, double)[planeChannels.Length];
-                (int frame, double val)[] ranges = new (int, double)[planeChannels.Length];
-
-                for (var i = 0; i < planeChannels.Length; i++)
-                {
-                    minimums[i].val = double.MaxValue;
-                    maximums[i].val = double.MinValue;
-                }
-
-                for (var i = sceneStart; i <= sceneEnd; i++)
-                {
-                    var frameRange = frameRanges[i];
-                    if (frameRange == null)
-                    {
-                        using var sceneFrame = sceneClip.GetFrame(i, StaticEnv);
-                        frameRange = frameRanges[i] = planeChannels
-                            .Select(p => new FramePlane(p, sceneFrame, true))
-                            .Select(p => new MinMax(p))
-                            .ToArray();
-                    }
-
-                    const int limit = 0;
-
-                    for (var plane = 0; plane < frameRange.Length; plane++)
-                    {
-                        var minMax = frameRange[plane];
-                        if (minimums[plane].val - minMax.Min > limit)
-                            minimums[plane] = new(i, minMax.Min);
-                        else if (minMax.Max - maximums[plane].val > limit)
-                            maximums[plane] = new(i, minMax.Max);
-                        var range = minMax.Max - minMax.Min;
-                        if (range - ranges[plane].val > limit)
-                            ranges[plane] = new(i, range);
-                    }
-                }
-
-                var frames = minimums
-                    .Union(maximums)
-                    .Union(ranges)
-                    .Select(p => p.frame)
+                var frames = GetSceneClipFrames(k, sceneStart, sceneEnd)
                     .Select(p => OverlayStat[p])
                     .Where(p => p != null);
                 foreach (var overlayInfo in frames)
@@ -407,16 +355,70 @@ namespace AutoOverlay
             }
 
             var engineFrame = new OverlayEngineFrame(sequence, keyFrames.ToList());
+            if (SceneFile != null)
+                engineFrame = engineFrame with
+                {
+                    SceneStart = KeyFrames.Where(p => p >= 0 && p <= n).DefaultIfEmpty(0).Max(),
+                    SceneEnd = KeyFrames.Where(p => p > n && p < framesTotal).DefaultIfEmpty(framesTotal).Min() - 1
+                };
             var frame = Debug ? GetSubtitledFrame(() => this + "\n" + info) : base.GetFrame(n);
             StaticEnv.MakeWritable(frame);
             engineFrame.ToFrame(frame);
             return frame;
         }
 
+        private int[] GetSceneClipFrames(int clipIndex, int first, int last)
+        {
+            var cached = sceneClipFrames[clipIndex];
+            if (cached.Frames != null && cached.First == first && cached.Last == last)
+                return cached.Frames;
+
+            var frameRanges = sceneClipRanges[clipIndex];
+            (int frame, double val)[] minimums = new (int, double)[planeChannels.Length];
+            (int frame, double val)[] maximums = new (int, double)[planeChannels.Length];
+            (int frame, double val)[] ranges = new (int, double)[planeChannels.Length];
+
+            for (var i = 0; i < planeChannels.Length; i++)
+            {
+                minimums[i].val = double.MaxValue;
+                maximums[i].val = double.MinValue;
+            }
+
+            for (var i = first; i <= last; i++)
+            {
+                var frameRange = frameRanges[i];
+                if (frameRange == null)
+                {
+                    using var sceneFrame = SceneClips[clipIndex].GetFrame(i, StaticEnv);
+                    frameRange = frameRanges[i] = planeChannels
+                        .Select(p => new FramePlane(p, sceneFrame, true))
+                        .Select(p => new MinMax(p))
+                        .ToArray();
+                }
+
+                const int limit = 0;
+                for (var plane = 0; plane < frameRange.Length; plane++)
+                {
+                    var minMax = frameRange[plane];
+                    if (minimums[plane].val - minMax.Min > limit)
+                        minimums[plane] = new(i, minMax.Min);
+                    else if (minMax.Max - maximums[plane].val > limit)
+                        maximums[plane] = new(i, minMax.Max);
+                    var range = minMax.Max - minMax.Min;
+                    if (range - ranges[plane].val > limit)
+                        ranges[plane] = new(i, range);
+                }
+            }
+
+            var frames = minimums.Union(maximums).Union(ranges).Select(p => p.frame).ToArray();
+            sceneClipFrames[clipIndex] = (first, last, frames);
+            return frames;
+        }
+
         internal OverlayInfo ScanImpl(OverlayInfo precursor, int n) => PanScanImpl(
             precursor, n,
-            (int)Math.Round(precursor.SourceRectangle.Width * SceneAreaTolerance),
-            SceneAreaTolerance);
+            (int)Math.Round(Math.Max(precursor.SourceRectangle.Width, precursor.SourceRectangle.Height) * SceneAreaTolerance * 1.2),
+            SceneAreaTolerance * 1.2);
 
         public OverlayInfo GetOverlayInfo(int n)
         {
@@ -448,17 +450,27 @@ namespace AutoOverlay
                 return existed;
             }
             var sb = new StringBuilder("\nAuto-align\n");
-            Func<int, Action<Func<string>>, OverlayInfo> impl = LegacyMode ? GetOverlayInfoLegacy : GetOverlayInfoImpl;
-            var info = impl(n, Debug ? log =>
+            var diagnosticWatch = string.IsNullOrEmpty(DebugLog) ? null : Stopwatch.StartNew();
+            var info = (predictor ??= new OverlayPredictor(this)).GetOverlayInfo(n, Debug || diagnosticWatch != null ? log =>
             {
                 var message = log();
                 sb.AppendLine(message.Replace('\n', ' '));
-                Log(() => $"Frame {n}: {message}");
+                DisableLog(() => $"Frame {n}: {message}");
             }
             : _ => { });
             DisableLog(sb.ToString);
             info.Message = Debug ? sb.ToString() : "Frame successfully auto-aligned";
+            if (diagnosticWatch != null)
+                WriteDebugLog("Frame", n, info, diagnosticWatch.Elapsed, sb.ToString());
             return info;
+        }
+
+        internal void WriteDebugLog(string kind, int n, OverlayInfo info, TimeSpan elapsed, string message = "")
+        {
+            if (string.IsNullOrEmpty(DebugLog)) return;
+            var header = File.Exists(DebugLog) ? "" : "kind\tframe\tmilliseconds\tx\ty\twidth\theight\tdiff\tmessage\n";
+            var row = FormattableString.Invariant($"{kind}\t{n}\t{elapsed.TotalMilliseconds:F3}\t{info.Placement.X:F6}\t{info.Placement.Y:F6}\t{info.OverlaySize.Width:F6}\t{info.OverlaySize.Height:F6}\t{info.Diff:F8}\t");
+            File.AppendAllText(DebugLog, header + row + message.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ') + Environment.NewLine, Encoding.UTF8);
         }
 
         private OverlayInfo GetDummyInfo(int n, string message) => new()
@@ -469,492 +481,6 @@ namespace AutoOverlay
             Diff = -1,
             Message = message
         };
-
-        private bool CheckDev(IEnumerable<OverlayInfo> sample)
-        {
-            return OverlayUtils.CheckDev(sample, MaxDiffIncrease, false);
-        }
-
-        public bool PanScanMode => ScanDistance > 0;
-
-        private double FrameDiff(OverlayInfo main, OverlayInfo other) => FrameDiff(main.Diff, other.Diff);
-
-        private double FrameDiff(double main, double other) => (other + FrameDiffBias) / (main + FrameDiffBias) - 1;
-
-        private bool CheckFrameArea(OverlayInfo first, OverlayInfo second) => first.NearlyEquals(second, FrameAreaTolerance);
-
-        private bool CheckSceneArea(OverlayInfo first, OverlayInfo second) => first.NearlyEquals(second, SceneAreaTolerance);
-
-        private OverlayInfo GetOverlayInfoImpl(int n, Action<Func<string>> log)
-        {
-            cache.NextFrame(n, SceneBuffer);
-#if DEBUG
-            if (Debug && n == 0 && StatFile == null)
-                return OverlayStat[n] = AutoAlign(n);
-#endif
-            if (ShakeBuffer == 0)
-                return OverlayStat[n] = AutoAlign(n);
-
-            // Direction: 1 - forward, -1 - backward
-            var direction = n == 0
-                            || OverlayStat[n - 1] != null
-                            || n == framesTotal - 1
-                            || OverlayStat[n + 1] == null ? 1 : -1;
-
-            int stabKeyFrame, scanKeyFrame;
-            stabKeyFrame = scanKeyFrame = Enumerable.Range(1, ShakeBuffer)
-                .Select(p => n + p * -direction)
-                .Where(p => p >= 0 && p < framesTotal)
-                .Select(p => new
-                {
-                    Frame = p,
-                    Stat = OverlayStat[p],
-                    Prev = p == 0 || p == framesTotal ? null : OverlayStat[p + direction]
-                })
-                .TakeWhile(p => p.Stat != null && (p.Prev == null || CheckSceneArea(p.Stat, p.Prev)) && !KeyFrames.Contains(p.Frame + (direction == 1 ? 1 : 0)))
-                .LastOrDefault()
-                ?.Frame ?? n;
-            
-            Stabilize:
-            while (Stabilize)
-            {
-                log(() => $"Stabilization from {stabKeyFrame} frame");
-                var stabBuffer = GetShakeBuffer(stabKeyFrame);
-                var stabDiff = stabBuffer.Average(p => p.Diff);
-                // Try to stabilize buffer frames
-                var stableSequence = stabBuffer
-                    .Distinct()
-                    .Select(p => new
-                    {
-                        Sequence = stabBuffer.Select(f => new
-                        {
-                            Original = f,
-                            Repeated = f.Equals(p) ? f : cache.Repeat(p, f.FrameNumber)
-                        }).Select(f => new
-                        {
-                            f.Original,
-                            f.Repeated,
-                            FrameDiff = FrameDiff(f.Original, f.Repeated)
-                        })
-                    })
-                    .Select(p => new
-                    {
-                        p.Sequence,
-                        Passed = p.Sequence.All(f => f.FrameDiff <= FrameDiffTolerance),
-                        //Passed = FrameDiff(stabDiff, p.Sequence.Average(f => f.Repeated.Diff)) <= FrameDiffTolerance,
-                        AverageDiff = p.Sequence.Average(f => f.Repeated.Diff),
-                    })
-                    .Peek(p => log(() => $"""
-                                      Align: {p.Sequence.First().Repeated}\n
-                                      Own Diff: [{string.Join(", ", p.Sequence.Select(f => f.Original.Diff.ToString("F5")))}]\n
-                                      Repeated Diff: [{string.Join(", ", p.Sequence.Select(f => f.Repeated.Diff.ToString("F5")))}]\n
-                                      Delta: [{string.Join(", ", p.Sequence.Select(f => f.FrameDiff.ToString("F5")))}]\n
-                                      Avg Own Diff: {stabDiff:F5}
-                                      Avg Repeated Diff: {p.AverageDiff:F5}
-                                      Avg Delta: {FrameDiff(stabDiff, p.AverageDiff):F5}
-                                      Passed: {p.Passed}\n
-                                      """))
-                    .Where(p => p.Passed)
-                    .OrderBy(p => p.AverageDiff)
-                    .FirstOrDefault()
-                    ?.Sequence?.ToList();
-
-                if (stableSequence == null)
-                {
-                    log(() => "Buffer is unstable");
-                    if (!Scan && stabBuffer.All(p => p.FrameNumber != n))
-                    {
-                        log(() => "Trying stabilize new scene");
-                        stabKeyFrame = n;
-                        continue;
-                    }
-                    break;
-                }
-                // If buffer stabilization successful, check current scene
-                var keyframe = stableSequence.First().Repeated;
-                var predicted = cache.Repeat(keyframe, n);
-                if (FrameDiff(keyframe, predicted) > SceneDiffTolerance)
-                {
-                    var own = cache.Align(n, predicted.OverlayWarp);
-                    var diff = FrameDiff(own, predicted);
-                    if (!CheckSceneArea(own, predicted) && diff > FrameDiffTolerance)
-                    {
-                        log(() => $"Prediction failed: own diff={own.Diff:F5}, predicted diff={predicted.Diff:F5} ({diff * 100:F5}%)");
-                        stabKeyFrame = n;
-                        continue;
-                    }
-                }
-                if (CheckScene(predicted, (frame, info) => cache.Repeat(info, frame), false))
-                {
-                    log(() => "Stabilization successful");
-                    if (Correction)
-                        stableSequence.ForEach(p => OverlayStat[p.Repeated.FrameNumber] = p.Repeated);
-                    else stableSequence.ForEach(p => OverlayStat[p.Repeated.FrameNumber] ??= p.Repeated);
-                    return OverlayStat[n] = predicted;
-                }
-                log(() => "Scene is not stable");
-                break;
-            }
-
-            while (Scan)
-            {
-                log(() => $"Scanning from {scanKeyFrame} frame");
-                var scanBuffer = GetShakeBuffer(scanKeyFrame);
-                var prev = scanBuffer.First();
-                var scanDetected = true;
-                foreach (var stat in scanBuffer)
-                {
-                    if (!CheckSceneArea(prev, stat))
-                    {
-                        scanDetected = false;
-                        break;
-                    }
-                    prev = stat;
-                }
-
-                if (!scanDetected)
-                {
-                    if (Stabilize && stabKeyFrame != n)
-                    {
-                        log(() => "Unstable buffer, trying stabilize new scene");
-                        stabKeyFrame = n;
-                        goto Stabilize;
-                    }
-                    if (scanKeyFrame != n)
-                    {
-                        log(() => "Unstable buffer, trying scan new scene");
-                        scanKeyFrame = n;
-                        continue;
-                    }
-                    break;
-                }
-                var keyframe = scanBuffer.First();
-                var predicted = cache.Scan(keyframe, n);
-                var diff = FrameDiff(keyframe, predicted);
-                if (diff > SceneDiffTolerance || !CheckSceneArea(keyframe, predicted))
-                {
-                    log(() => $"Prediction failed: prev diff={keyframe.Diff:F5}, predicted diff={predicted.Diff:F5} ({diff * 100:F5}%)");
-                    if (stabKeyFrame != n && Stabilize)
-                    {
-                        log(() => "Trying stabilize new scene");
-                        stabKeyFrame = n;
-                        goto Stabilize;
-                    }
-
-                    if (scanKeyFrame == n)
-                        break;
-                    log(() => "Trying scan new scene");
-                    scanKeyFrame = n;
-                    continue;
-                }
-                if (CheckScene(predicted, (frame, info) => cache.Scan(info, frame), true))
-                {
-                    log(() => "Scan successful");
-                    foreach (var info in scanBuffer)
-                        OverlayStat[info.FrameNumber] ??= info;
-                    return OverlayStat[n] = predicted;
-                }
-                log(() => "Scan canceled");
-                break;
-            }
-            return OverlayStat[n] = cache.Align(n);
-
-            // Get shake buffer near current frame according to direction with auto-aligning unknown frames
-            List<OverlayInfo> GetShakeBuffer(int start)
-            {
-                var frames = Enumerable.Range(0, ShakeBuffer)
-                    .Select(p => start + p * direction)
-                    .Where(p => p >= 0 && p < framesTotal)
-                    .ToArray();
-                return frames
-                    .Select(p => OverlayStat[p] ?? cache.Align(p))
-                    .Peek(p => log(() => $"Frame {p.FrameNumber}: diff={p.Diff:F5}"))
-                    .OrderBy(p => -direction * p.FrameNumber)
-                    .ToList();
-            }
-
-            //Check scene buffer according to direction if shake buffer is valid
-            bool CheckScene(OverlayInfo target, Func<int, OverlayInfo, OverlayInfo> predict, bool scan) => new[] { -1, 1 }
-                .Select(direction =>
-                {
-                    LinkedList<OverlayInfo> history = new();
-                    history.AddLast(target);
-                    var scene = Enumerable.Range(1, SceneBuffer)
-                        .Select(p => n + p * direction)
-                        .Where(p => p >= 0 && p < framesTotal);
-                    var prev = target;
-                    var keyframe = target;
-                    foreach (var frame in scene)
-                    {
-                        var prevKeyFrame = direction == 1 ? frame : (frame - 1);
-                        if (prevKeyFrame != n && KeyFrames.Contains(prevKeyFrame))
-                        {
-                            log(() => $"Key frame achieved: {prevKeyFrame}");
-                            return true;
-                        }
-
-                        OverlayInfo predicted;
-                        if (!scan || (predicted = OverlayStat[frame] ?? (cache.IsAligned(frame, prev.OverlayWarp) ? cache.Align(frame, prev.OverlayWarp) : null)) == null
-                                  || !CheckSceneArea(predicted, prev))
-                            predicted = predict(frame, prev);
-
-                        history.AddLast(predicted);
-
-                        var maxDiffExceed = predicted.Diff > MaxDiff;
-                        var sequenceNotValid = !CheckFrameSequence(history, true);
-
-                        if (maxDiffExceed || sequenceNotValid || cache.IsAligned(frame, prev.OverlayWarp))
-                        {
-                            if (maxDiffExceed || sequenceNotValid)
-                                log(() => $"{frame}: Max Diff Exceed: {maxDiffExceed}, Sequence Not Valid: {sequenceNotValid}");
-
-                            var own = OverlayStat[frame] ?? cache.Align(frame, prev.OverlayWarp);
-
-                            history.RemoveLast();
-                            history.AddLast(own);
-
-                            var newSequenceBetter = sequenceNotValid && CheckFrameSequence(history, false);
-                            var probablyNewScene = !CheckSceneArea(prev, own);
-
-                            if (newSequenceBetter || probablyNewScene)
-                            {
-                                log(() => $"{frame}: New Sequence Better: {newSequenceBetter}, Probably New Scene: {probablyNewScene}");
-
-                                var prevAligned = OverlayStat[prev.FrameNumber] ?? cache.Align(prev.FrameNumber, keyframe.OverlayWarp);
-                                var prevDiff = FrameDiff(prevAligned, prev);
-
-                                if (!CheckSceneArea(prevAligned, own))
-                                {
-                                    log(() => $"New scene detected at {frame}");
-                                    return true;
-                                }
-
-                                if (prevDiff > FrameDiffTolerance || !CheckFrameArea(prevAligned, prev))
-                                {
-                                    log(() => $"Scan detected at {frame}");
-                                    return false;
-                                }
-                            }
-
-                            if (FrameDiff(own, predicted) <= FrameDiffTolerance && CheckFrameArea(own, predicted))
-                            {
-                                history.Clear();
-                                history.AddLast(predicted);
-                            }
-                        }
-
-                        prev = predicted;
-                    }
-                    return true;
-                }).All(p => p);
-
-            bool CheckFrameSequence(ICollection<OverlayInfo> sequence, bool abs)
-            {
-                var values = sequence.Select(p => p.Diff).ToList();
-                var trend = 0.0;
-                for (var i = 1; i < values.Count; i++)
-                {
-                    trend += values[i] - values[i - 1];
-                }
-
-                var mean = values.Average();
-                var threshold = mean * SceneDiffTolerance;
-                Log(() => $"Trend: {trend:F3} Threshold: {threshold:F3} Abs: {abs} Sequence: [{string.Join(", ", values.Select(val => $"{val:F2}"))}]");
-                return (abs ? Math.Abs(trend) : trend) <= threshold;
-            }
-        }
-
-        private OverlayInfo GetOverlayInfoLegacy(int n, Action<Func<string>> log)
-        {
-            cache.NextFrame(n, Math.Max(BackwardFrames, ForwardFrames));
-            log(() => $"Frame: {n}");
-
-            if (BackwardFrames == 0) goto simple;
-
-            var backwardFramesCount = Math.Min(n, BackwardFrames);
-
-            var prevInfo = n > 0 ? OverlayStat[n - 1] : null;
-            var prevFrames = Enumerable.Range(1, backwardFramesCount)
-                .Select(i => n - i)
-                .TakeWhile(p => !KeyFrames.Contains(p))
-                .Select(p => OverlayStat[p])
-                .TakeWhile((p, i) => p != null && p.Diff <= MaxDiff)
-                .ToArray();
-
-            if (KeyFrames.Contains(n))
-            {
-                log(() => "New scene detected!");
-                goto stabilize;
-            }
-
-            if (PanScanMode)
-                prevFrames = prevFrames.TakeWhile((p, i) =>
-                        i == 0 || CheckSceneArea(p, prevFrames[i - 1]))
-                    .ToArray();
-            else prevFrames = prevFrames.TakeWhile(p => p.Equals(prevInfo)).ToArray();
-
-            var prevFramesCount = prevFrames.Length;
-
-            log(() => $"Prev frames: {prevFramesCount}");
-
-            if (prevFramesCount == BackwardFrames)
-            {
-                log(() => $"Analyze prev frames info:\n{prevInfo}");
-
-                var info = PanScanMode ? cache.LegacyScan(prevInfo, n) : cache.Repeat(prevInfo, n);
-
-                if (info.Diff > MaxDiff || !CheckDev(prevFrames.Append(info)))
-                {
-                    log(() => $"Repeated diff: {info.Diff:F3} is not OK");
-                    goto stabilize;
-                }
-                log(() => $"Repeated diff: {info.Diff:F3} is OK");
-                var checkFrames = prevFrames.Append(info).ToList();
-                if (ForwardFrames > 0)
-                {
-                    log(() => $"Analyze next frames: {ForwardFrames}");
-                    var prevStat = info;
-                    for (var nextFrame = n + 1;
-                        nextFrame <= n + ForwardFrames && nextFrame < framesTotal && !KeyFrames.Contains(nextFrame);
-                        nextFrame++)
-                    {
-                        log(() => $"Next frame: {nextFrame}");
-                        var stat = OverlayStat[nextFrame];
-                        if (stat != null)
-                        {
-                            log(() => $"Existed info found:\n{stat}");
-                            if (stat.Equals(info))
-                            {
-                                log(() => "Existed info is equal");
-                                if (stat.Diff <= MaxDiff && CheckDev(checkFrames.Append(stat)))
-                                {
-                                    log(() => $"Existed info diff {stat.Diff:F3} is OK");
-                                }
-                                else
-                                {
-                                    log(() => $"Existed info diff {stat.Diff:F3} is not OK");
-                                    goto simple;
-                                }
-                            }
-                            if (CheckSceneArea(stat, info))
-                            {
-                                log(() => "Existed info is nearly equal. Pan&scan mode.");
-                                if (ScanDistance == 0 || stat.Diff > MaxDiff || !CheckDev(checkFrames.Append(stat)))
-                                    goto simple;
-                                continue;
-                            }
-                            break;
-                        }
-                        prevStat = stat = PanScanMode ? cache.LegacyScan(prevStat, nextFrame) : cache.Repeat(info, nextFrame);
-                        if (stat.Diff > MaxDiff || !CheckDev(checkFrames.Append(stat)))
-                        {
-                            log(() => $"Repeated info diff {stat.Diff:F3} is not OK");
-                            stat = cache.Align(nextFrame);
-                            log(() => $"Own info: {stat}");
-                            if (CheckSceneArea(stat, info))
-                            {
-                                log(() => "Own info is nearly equal. Pan&scan mode.");
-                                goto simple;
-                            }
-                            log(() => "Next scene detected");
-                            break;
-                        }
-                        log(() => $"Repeated info diff: {stat.Diff:F3} is OK");
-                    }
-                }
-                return OverlayStat[n] = info;
-            }
-            stabilize:
-            if (Stabilize)
-            {
-                var info = cache.Align(n).Clone();
-                if (info.Diff > MaxDiff)
-                    goto simple;
-                prevFrames = prevFrames.TakeWhile(p => p.Equals(info) && p.Diff <= MaxDiff).Take(BackwardFrames - 1).ToArray();
-                prevFramesCount = prevFrames.Length;
-
-                var stabilizeFrames = new List<OverlayInfo>(prevFrames) { info };
-                for (var nextFrame = n + 1;
-                    nextFrame < n + BackwardFrames - prevFramesCount &&
-                    nextFrame < framesTotal;
-                    nextFrame++)
-                {
-                    if (OverlayStat[nextFrame] != null)
-                        goto simple;
-                    var statOwn = cache.Align(nextFrame);
-                    var statRepeated = cache.Repeat(info, nextFrame);
-                    stabilizeFrames.Add(statOwn);
-                    if (!CheckSceneArea(statRepeated, statOwn) || statRepeated.Diff > MaxDiff || !CheckDev(prevFrames.Concat(stabilizeFrames)))
-                        goto simple;
-                }
-
-                var needAllNextFrames = false;
-                if (n > 0)
-                {
-                    var prevStat = OverlayStat[n - 1] ?? cache.Align(n - 1);
-                    if (CheckSceneArea(prevStat, info) &&
-                        CheckDev(stabilizeFrames.Append(prevStat)) && prevStat.Diff < MaxDiff)
-                        needAllNextFrames = true;
-                }
-                if (prevFrames.Length == 0)
-                {
-                    var averageInfo = stabilizeFrames.Distinct()
-                        .Select(p => new { Info = p, Count = stabilizeFrames.Count(p.Equals) })
-                        .OrderByDescending(p => p.Count)
-                        .ThenBy(p => p.Info.Diff)
-                        .First()
-                        .Info;
-
-                    stabilizeFrames.Clear();
-                    for (var frame = n; frame < n + BackwardFrames - prevFramesCount && frame < framesTotal; frame++)
-                    {
-                        var stabInfo = cache.Repeat(averageInfo, frame);
-                        stabilizeFrames.Add(stabInfo);
-                        if (stabInfo.Diff > MaxDiff || !CheckDev(stabilizeFrames))
-                            goto simple;
-                    }
-
-                    info = stabilizeFrames.First();
-                }
-                for (var nextFrame = n + BackwardFrames - prevFramesCount;
-                    nextFrame < n + BackwardFrames - prevFramesCount + ForwardFrames &&
-                    nextFrame < framesTotal;
-                    nextFrame++)
-                {
-                    var stat = OverlayStat[nextFrame];
-                    if (stat != null)
-                    {
-                        if (stat.Equals(info))
-                        {
-                            if (stat.Diff <= MaxDiff && CheckDev(stabilizeFrames.Append(stat)))
-                                continue;
-                            goto simple;
-                        }
-                        if (CheckSceneArea(stat, info))
-                        {
-                            goto simple;
-                        }
-                        break;
-                    }
-                    stat = cache.Repeat(info, nextFrame);
-                    if (stat.Diff > MaxDiff || !CheckDev(stabilizeFrames.Append(stat)))
-                    {
-                        if (needAllNextFrames || CheckSceneArea(cache.Align(nextFrame), info))
-                            goto simple;
-                        break;
-                    }
-                }
-                for (var frame = n;
-                    frame < n + BackwardFrames - prevFramesCount &&
-                    frame < framesTotal;
-                    frame++)
-                    if (frame == n || OverlayStat[frame] == null)
-                        OverlayStat[frame] = stabilizeFrames[frame - n + prevFramesCount]; // TODO BUG!!!!
-                return info;
-            }
-            simple:
-            return OverlayStat[n] = cache.Align(n);
-        }
 
         private int Scale(int val, double coef) => (int)Math.Round(val * coef);
 
@@ -1150,7 +676,7 @@ namespace AutoOverlay
                                         if (!warp.IsEmpty)
                                         {
                                             DynamicEnvironment.SetOwner(warp);
-                                            Log(() => $"Step: {step} Warp: {warp}");
+                                            DisableLog(() => $"Step: {step} Warp: {warp}");
                                         }
 
                                         for (var width = minWidth; width <= maxWidth; width++)
@@ -1234,7 +760,7 @@ namespace AutoOverlay
                                                         angles.Add(0);
 
                                                     if (height == minHeight && width == minWidth)
-                                                        Log(() => $"Step {step} AngleStep: {angleStep:F3} Angles: {string.Join(", ", angles.Select(p => $"{p:F3}"))}");
+                                                        DisableLog(() => $"Step {step} AngleStep: {angleStep:F3} Angles: {string.Join(", ", angles.Select(p => $"{p:F3}"))}");
                                                 }
 
                                                 foreach (var angle in angles)
@@ -1274,22 +800,25 @@ namespace AutoOverlay
                                     }
                                 }
 
+                                // Coarse resampling can reverse candidate ordering.
+                                // Preserve the configured branch budget initially;
+                                // apply the score gap once those branches are refined.
                                 var acceptedResults = subResultSet.TakeWhile((p, i) =>
-                                    i < config.Branches && p.Diff - subResultSet.Min.Diff < config.BranchMaxDiff).ToArray();
+                                    i < config.Branches && (initStep || p.Diff - subResultSet.Min.Diff < config.BranchMaxDiff)).ToList();
                                 var acceptedWarps = new HashSet<Warp>(acceptedResults.Select(p => p.OverlayWarp));
                                 var expiredWarps = subResultSet.Select(p => p.OverlayWarp)
                                     .Where(p => !acceptedWarps.Contains(p));
                                 foreach (var warp in expiredWarps)
                                     DynamicEnvironment.OwnerExpired(warp);
+                                if (subResultSet.Any() && StickLevel > 0)
+                                    acceptedResults.Add(FindBest(subResultSet));
                                 subResultSet = new(acceptedResults);
-                                if (acceptedResults.Any() && StickLevel > 0) 
-                                    subResultSet.Add(FindBest(acceptedResults));
                             }
 
                             foreach (var best in subResultSet)
                             {
                                 best.OverlayWarp = best.OverlayWarp.Scale(xDiv, yDiv);
-                                Log(() =>
+                                DisableLog(() =>
                                     $"Step: {step} X,Y: ({best.Overlay.X:F0},{best.Overlay.Y}) Size: {best.Overlay.Width:F0}x{best.Overlay.Height:F0} " +
                                     $"({best.GetOverlayInfo().OverlayAspectRatio:F2}:1) Angle: {best.OverlayAngle:F3} Warp: {best.OverlayWarp} " +
                                     $"Diff: {best.Diff:F4} Branches: {subResultSet.Count}");
@@ -1316,7 +845,7 @@ namespace AutoOverlay
 
                     extraWatch.Stop();
                     totalWatch.Stop();
-                    Log(() =>
+                    DisableLog(() =>
                         $"Total: {totalWatch.ElapsedMilliseconds} ms. " +
                         $"Subpixel: {extraWatch.ElapsedMilliseconds} ms. " +
                         $"Avs time: {avsWatch.ElapsedMilliseconds} ms.");
@@ -1376,6 +905,10 @@ namespace AutoOverlay
             dynamic src, dynamic over)
         {
             var subResults = new SortedSet<OverlayData>(overlayData);
+            // A constrained search may have no valid integer-pixel candidates.
+            // Let AutoAlign try the next config instead of refining an absent fit.
+            if (subResults.Count == 0)
+                return subResults;
             var bestCrops = subResults.ToHashSet();
 
             var (minAspectRatio, maxAspectRatio) = FindMinMaxAr(config);
@@ -1523,7 +1056,7 @@ namespace AutoOverlay
                     opacity: 0,
                     gradient: 0,
                     preset: "fitsource",
-                    upsize: Presize.StartsWith("Simd") ? Presize.Substring(4) : Presize,
+                    upsize: Presize.StartsWith("simd", StringComparison.OrdinalIgnoreCase) ? Presize.Substring(4) : Presize,
                     colorAdjust: ColorAdjust,
                     invert: ColorAdjust == 0);
         }
@@ -1560,6 +1093,11 @@ namespace AutoOverlay
 
         private class TestOverlay
         {
+            // Equality and hashing use the same millipixel cells. An epsilon
+            // comparison cannot be paired consistently with a quantized hash.
+            private (long Left, long Top, long Right, long Bottom) CropKey =>
+                ((long)Math.Round(Crop.Left * 1000), (long)Math.Round(Crop.Top * 1000),
+                    (long)Math.Round(Crop.Right * 1000), (long)Math.Round(Crop.Bottom * 1000));
             public Size Size { get; set; }
             public RectangleD Crop { get; set; }
             public float Angle { get; set; }
@@ -1571,9 +1109,11 @@ namespace AutoOverlay
 
             public bool Equals(TestOverlay other)
             {
-                return Size == other.Size && Crop.Equals(other.Crop) &&
-                       Math.Abs(Angle - other.Angle) < float.Epsilon && 
-                       WarpPoints.Equals(other.WarpPoints) && SearchArea.Equals(other.SearchArea);
+                return Size == other.Size 
+                       && CropKey.Equals(other.CropKey)
+                       && Math.Abs(Angle - other.Angle) < float.Epsilon 
+                       && WarpPoints.Equals(other.WarpPoints) 
+                       && SearchArea.Equals(other.SearchArea);
             }
 
             public override bool Equals(object obj)
@@ -1587,7 +1127,7 @@ namespace AutoOverlay
                 unchecked
                 {
                     var hashCode = Size.GetHashCode();
-                    hashCode = (hashCode * 397) ^ Crop.GetHashCode();
+                    hashCode = (hashCode * 397) ^ CropKey.GetHashCode();
                     hashCode = (hashCode * 397) ^ (int)(Angle * 10000000);
                     hashCode = (hashCode * 397) ^ WarpPoints.GetHashCode();
                     hashCode = (hashCode * 397) ^ SearchArea.GetHashCode();
@@ -1602,11 +1142,6 @@ namespace AutoOverlay
                        $"{WarpPoints}, " +
                        $"{nameof(Angle)}: {Angle}, {nameof(SearchArea)}: {SearchArea}";
             }
-        }
-
-        internal OverlayInfo PanScanImpl(OverlayInfo precursor, int n)
-        {
-            return PanScanImpl(precursor, n, ScanDistance, ScanScale, false);
         }
 
         public OverlayInfo PanScanImpl(OverlayInfo precursor, 

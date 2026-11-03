@@ -76,6 +76,7 @@ namespace AutoOverlay
         public abstract Clip Overlay { get; protected set; }
         public abstract Clip SourceMask { get; protected set; }
         public abstract Clip OverlayMask { get; protected set; }
+        public abstract double CropStabilization { get; protected set; }
         public abstract RectangleD SourceCrop { get; protected set; }
         public abstract RectangleD OverlayCrop { get; protected set; }
         public abstract ChromaLocation? SourceChromaLocation { get; protected set; }
@@ -134,6 +135,7 @@ namespace AutoOverlay
         public abstract int BlankColor { get; protected set; }
         public abstract double BackBalance { get; protected set; }
         public abstract int BackBlur { get; protected set; }
+        public abstract double BackCoef { get; protected set; }
         public abstract bool FullScreen { get; protected set; }
         public abstract EdgeGradient EdgeGradient { get; protected set; }
         public abstract int BitDepth { get; protected set; }
@@ -141,6 +143,7 @@ namespace AutoOverlay
         public abstract string SourceName { get; protected set; }
         public abstract string OverlayName { get; protected set; }
         public abstract int Legend { get; protected set; }
+        public abstract int[] SkipLayers { get; protected set; }
         #endregion
 
         public ColorSpaces ColorSpace { get; protected set; }
@@ -159,12 +162,15 @@ namespace AutoOverlay
 
         private bool mtRender;
 
+        public Clip[] PreparedExtraClips { get; private set; }
+
         protected abstract OverlayEngineFrame GetOverlayInfo(int n);
 
         protected override void Initialize(AVSValue args)
         {
             base.Initialize(args);
             ExtraClips ??= [];
+            PreparedExtraClips = new Clip[ExtraClips.Length];
 
             var cacheSize = Math.Max(10, ColorFramesCount * 2 + 1);
             srcDispose = Source;
@@ -173,17 +179,6 @@ namespace AutoOverlay
             Overlay = Overlay.Dynamic().Cache(cacheSize);
 
             mtRender = StaticEnv.GetVar("AO_MT_RENDER", false);
-
-            // AviSynth 3.7.4 hack
-            var version = ((Clip)AvsUtils.GetBlankClip(Source, true)).GetVersion();
-            if (version > 10)
-            {
-                static string ChangeMatrix(string matrix) => matrix?.ToLower()?.StartsWith("rec") ?? false ? "PC." + matrix.Substring(3) : matrix;
-
-                Matrix = ChangeMatrix(Matrix);
-                SourceMatrix = ChangeMatrix(SourceMatrix);
-                OverlayMatrix = ChangeMatrix(OverlayMatrix);
-            }
 
             if (OverlayOrder > ExtraClips.Length)
                 throw new AvisynthException("Overlay order should be less than extra clips count");
@@ -263,8 +258,8 @@ namespace AutoOverlay
             {
                 Source = AvsUtils.GetBlankClip(Source, true);
                 Overlay = AvsUtils.GetBlankClip(Overlay, true);
-                foreach (var overlayClip in ExtraClips)
-                    overlayClip.Clip = AvsUtils.GetBlankClip(overlayClip.Clip, true);
+                for (var i = 0; i < ExtraClips.Length; i++)
+                    PreparedExtraClips[i] = AvsUtils.GetBlankClip(ExtraClips[i].Clip, true);
             }
             BorderMaxDeviation /= 100.0;
             ColorMaxDeviation /= 100.0;
@@ -276,18 +271,27 @@ namespace AutoOverlay
             {
                 source = ConvertToRgb(Source, SourceMatrix ?? Matrix);
                 overlay = ConvertToRgb(Overlay, OverlayMatrix ?? Matrix);
+                BackgroundClip = ConvertToRgb(BackgroundClip, Matrix);
+                ColorMatchTarget = ConvertToRgb(ColorMatchTarget, Matrix);
                 ColorSpace = Invert != ColorAdjust.IsNearlyEquals(1) ? overlay.GetVideoInfo().pixel_type : source.GetVideoInfo().pixel_type;
                 PixelType = ColorSpace.GetName();
-                foreach (var overlayClip in ExtraClips)
-                    overlayClip.Clip = ConvertToRgb(overlayClip.Clip, overlayClip.Matrix ?? Matrix);
+                for (var i = 0; i < ExtraClips.Length; i++)
+                    PreparedExtraClips[i] = ConvertToRgb(ExtraClips[i].Clip, ExtraClips[i].Matrix ?? Matrix);
 
-                Clip ConvertToRgb(Clip clp, string matrix) => clp.Dynamic().ConvertToPlanarRGB(matrix: matrix, chromaresample: chromaResample);
+                Clip ConvertToRgb(Clip clp, string matrix) => clp.Dynamic()?.ConvertToPlanarRGB(matrix: matrix, chromaresample: chromaResample);
+            }
+            else if (!MaskMode)
+            {
+                for (var i = 0; i < ExtraClips.Length; i++)
+                    PreparedExtraClips[i] = ExtraClips[i].Clip;
             }
 
-            var withoutSubSample = ColorSpace.IsWithoutSubSample() &&
+            var withoutSubSample = ColorSpace.IsRgb() || ColorSpace.IsWithoutSubSample() &&
                                    source.GetVideoInfo().pixel_type.IsWithoutSubSample() &&
                                    overlay.GetVideoInfo().pixel_type.IsWithoutSubSample() &&
-                                   ExtraClips.All(p => p.Clip.GetVideoInfo().pixel_type.IsWithoutSubSample());
+                                   ExtraClips
+                                       .Select((_, i) => i)
+                                       .All(i => PreparedExtraClips[i].GetVideoInfo().pixel_type.IsWithoutSubSample());
             if (withoutSubSample)
             {
                 contexts.Add(new OverlayContext(source, overlay, this, default));
@@ -306,6 +310,9 @@ namespace AutoOverlay
             var info = frameInfo.Sequence.First();
             StaticEnv.SetVar("current_frame", info.FrameNumber.ToAvsValue());
             var extraFrames = GetExtraOverlayInfo(n);
+            if ((CropStabilization > 0 || ExtraClips.Any(p => p.CropStabilization > 0)) &&
+                new[] { frameInfo }.Concat(extraFrames).All(p => p.SceneStart < 0))
+                throw new AvisynthException("CropStabilization requires an OverlayEngine with SceneFile.");
 
             var hybrid = RenderFrame(frameInfo, extraFrames);
 
@@ -394,10 +401,12 @@ namespace AutoOverlay
                 foreach (var layer in layers.Skip(2))
                     layer.Clip = AdjustClip(1, layer, extraReference, ctx.Cache?[layer.Index]);
 
-                dynamic GetMask(OverlayLayer source, OverlayLayer reference)
+                dynamic GetMask(OverlayLayer main, OverlayLayer secondary)
                 {
-                    var srcMask = Crop(source.Mask, source.Rectangle, reference.Rectangle);
-                    var refMask = Crop(reference.Mask, reference.Rectangle, source.Rectangle);
+                    var srcMask = Crop(main.Mask, main.Rectangle, secondary.Rectangle);
+                    var refMask = Crop(secondary.Mask, secondary.Rectangle, main.Rectangle);
+                    if (refMask != null && secondary.BitDepth != main.BitDepth)
+                        refMask = refMask.ConvertBits(main.BitDepth);
                     return (srcMask, refMask) switch
                     {
                         (not null, not null) => srcMask.Overlay(refMask, mode: "darken"),
@@ -410,7 +419,8 @@ namespace AutoOverlay
                     var tuples = ColorMatchTuple.Compose(source.Clip, source.Clip, reference.Clip, AdjustChannels, true, ctx.Plane.GetLetter());
                     if (intensity <= 0)
                         return source.Clip;
-                    var mask = GetMask(source, reference);
+                    var sourceMask = GetMask(source, reference);
+                    var refMask = source.BitDepth == reference.BitDepth ? sourceMask : GetMask(reference, source);
 
                     int[] frames = null;
 
@@ -478,11 +488,11 @@ namespace AutoOverlay
                         foreach (var (nearFrame, srcLayer, refLayer) in sequence)
                         {
                             //System.Diagnostics.Debug.WriteLine("Near frame around " + currentFrame + ": " + nearFrame);
-                            var colorMask = GetMask(srcLayer, refLayer);
-                            var task = cache.GetOrAdd(nearFrame,
-                                Crop(srcLayer.Clip, srcLayer.Rectangle, refLayer.Rectangle),
-                                Crop(refLayer.Clip, refLayer.Rectangle, srcLayer.Rectangle),
-                                colorMask, colorMask);
+                            var srcColorMask = GetMask(srcLayer, refLayer);
+                            var refColorMask = srcLayer.BitDepth == refLayer.BitDepth ? srcColorMask : GetMask(refLayer, srcLayer);
+                            var srcColor = Crop(srcLayer.Clip, srcLayer.Rectangle, refLayer.Rectangle);
+                            var refColor = Crop(refLayer.Clip, refLayer.Rectangle, srcLayer.Rectangle);
+                            var task = cache.GetOrAdd(nearFrame, srcColor, refColor, srcColorMask, refColorMask);
                             tasks.Add(task);
                         }
                         Task.WaitAll(tasks.ToArray());
@@ -492,7 +502,7 @@ namespace AutoOverlay
                     return colorMatchSrc.ColorMatch(
                         Crop(reference.Clip, reference.Rectangle, source.Rectangle),
                         Crop(source.Clip, source.Rectangle, reference.Rectangle),
-                        mask, mask, frames: frames,
+                        sourceMask, refMask, frames: frames,
                         cacheId: cacheId, frameBuffer: ColorFramesCount, frameDiff: ColorFramesDiff,
                         length: ColorBuckets, dither: ColorDither, intensity: intensity, exclude: ColorExclude,
                         gradient: GradientColor, channels: ctx.AdjustChannels, plane: ctx.Plane.GetLetter());
@@ -534,9 +544,12 @@ namespace AutoOverlay
                     case BackgroundMode.BLANK:
                         return ctx.BlankColor == -1 ? blank : Finalize(AvsUtils.InitClip(ctx.Source, size, ctx.BlankColor, pixelType));
                     case BackgroundMode.BLUR:
-                        var primaryFiller = primary.Clip.GaussResize(size.Width / 3, size.Height / 3, p: BackBlur);
-                        var secondaryFiller = secondary.Clip.GaussResize(size.Width / 3, size.Height / 3, p: BackBlur);
-                        var mask = secondary.Mask?.BilinearResize(size.Width / 3, size.Height / 3);
+                        var w = (int)Math.Round(size.Width / BackCoef);
+                        var h = (int)Math.Round(size.Height / BackCoef);
+                        var primaryFiller = primary.Clip.GaussResize(w, h, p: BackBlur);
+                        var secondaryLayer = layers.Skip(OverlayOrder + 1).First();
+                        var secondaryFiller = secondaryLayer.Clip.GaussResize(w, h, p: BackBlur);
+                        var mask = secondaryLayer.Mask?.BilinearResize(w, h);
                         var opacity = (BackBalance + 1) / 2;
                         dynamic background;
                         if (opacity.IsNearlyEquals(0))
@@ -544,7 +557,7 @@ namespace AutoOverlay
                         else if (opacity.IsNearlyEquals(1))
                             background = secondaryFiller;
                         else background = primaryFiller.Overlay(secondaryFiller, mask: mask, opacity: opacity);
-                        return Finalize(background.GaussResize(size, p: 3));
+                        return Finalize(background.GaussResize(size, p: BackBlur));
                 }
                 return blank;
             }
@@ -560,9 +573,10 @@ namespace AutoOverlay
 
             // Rendering
             var canvas = GetCanvas();
-            var canvasMask = AvsUtils.GetBlankClip(canvas, true);
+
+            var canvasMask = AvsUtils.GetLumaMask(canvas, true);
             var activeMask = false;
-            var edgeMask = AvsUtils.GetBlankClip(canvas, false);
+            var edgeMask = AvsUtils.GetLumaMask(canvas, false);
 
             var hybrid = canvas;
 
@@ -607,7 +621,7 @@ namespace AutoOverlay
                 {
                     hybrid = layer.Clip;
                     edgeMaskMode = false;
-                    canvasMask = AvsUtils.GetBlankClip(layer.Clip, false);
+                    canvasMask = AvsUtils.GetLumaMask(layer.Clip, false);
                     activeMask = false;
                     return;
                 }
@@ -641,10 +655,12 @@ namespace AutoOverlay
                     ? null
                     : LayerMask(EdgeGradient.NONE, layer.Opacity, true);
 
-                var backMask = ((Clip)canvasMask).ROI(layer.Rectangle);
+                var backMask = ((Clip)canvasMask).ROI(layer.Rectangle).Dynamic();
+                if (layer.Rotation)
+                    backMask = backMask.Overlay(layer.WhiteMask, mode: "darken");
                 if (layer.Mask == null)
                 {
-                    var black = AvsUtils.GetBlankClip(layer.Clip, false);
+                    var black = AvsUtils.GetLumaMask(layer.Clip, false);
                     canvasMask = canvasMask.Overlay(black, layer.Rectangle.Location);
 
                     if (activeMask && mask != null)
@@ -706,7 +722,8 @@ namespace AutoOverlay
             }
 
             foreach (var layer in layers)
-                OverlayOnTop(layer);
+                if (!SkipLayers.Contains(layer.Index))
+                    OverlayOnTop(layer);
 
             if (edgeMaskMode)
                 hybrid = canvas.Overlay(hybrid, mask: edgeMask);
@@ -714,7 +731,108 @@ namespace AutoOverlay
             return hybrid;
         }
 
-        private OverlayEngineFrame[] GetExtraOverlayInfo(int frame)
+        internal RectangleD[] GetStableCropBounds(int frame, OverlayContext ctx,
+            OverlayEngineFrame main, OverlayEngineFrame[] extra)
+        {
+            var tolerances = new[] { CropStabilization }.Concat(ExtraClips.Select(p => p.CropStabilization)).ToArray();
+            if (tolerances.All(p => p == 0)) return null;
+            var scene = new[] { main }.Concat(extra).FirstOrDefault(p => p.SceneStart >= 0);
+            if (scene == null) return null; // Auxiliary single-frame color-matching maps have no scene history.
+
+            var sequences = new[] { main }.Concat(extra).Select(p => p.Sequence.ToDictionary(i => i.FrameNumber)).ToArray();
+            bool HasFrame(int n) => n >= scene.SceneStart && n <= scene.SceneEnd && sequences.All(p => p.ContainsKey(n));
+            bool Cut(int n) => sequences.Any(p => p[n].KeyFrame);
+            var first = frame;
+            var last = frame;
+            while (HasFrame(first - 1) && !Cut(first)) first--;
+            while (HasFrame(last + 1) && !Cut(last + 1)) last++;
+            var input = ctx.Input.Scale(ctx.SubSample);
+            var regions = Enumerable.Range(first, last - first + 1)
+                .Select(n => OverlayMapper.For(n, input, main.Sequence, Stabilization,
+                    extra.Select(p => p.Sequence).ToArray()).GetOverlayRegions()).ToArray();
+            return tolerances.Select((tolerance, layer) =>
+            {
+                var bounds = regions.Select(p => p[layer].Bounds).ToArray();
+                var supported = regions.Select(p => p[layer].Angle == 0 &&
+                    p[layer].Bounds.Width > 0 && p[layer].Bounds.Height > 0).ToArray();
+                return StableBounds(bounds, supported, frame - first, tolerance);
+            }).ToArray();
+        }
+
+        internal static RectangleD StableBounds(RectangleD[] bounds, bool[] supported, int current, double tolerance)
+        {
+            var original = bounds[current];
+            if (tolerance <= 0 || !supported[current]) return original;
+
+            var first = current;
+            var last = current;
+            while (first > 0 && supported[first - 1]) first--;
+            while (last + 1 < bounds.Length && supported[last + 1]) last++;
+
+            // Find the common bounds for the contiguous run, then limit how far
+            // each edge can move inward from the current frame.
+            var left = original.Left;
+            var top = original.Top;
+            var right = original.Right;
+            var bottom = original.Bottom;
+            for (var i = first; i <= last; i++)
+            {
+                left = Math.Max(left, bounds[i].Left);
+                top = Math.Max(top, bounds[i].Top);
+                right = Math.Min(right, bounds[i].Right);
+                bottom = Math.Min(bottom, bounds[i].Bottom);
+            }
+            left = Math.Min(left, original.Left + tolerance);
+            top = Math.Min(top, original.Top + tolerance);
+            right = Math.Max(right, original.Right - tolerance);
+            bottom = Math.Max(bottom, original.Bottom - tolerance);
+            return new RectangleD(left, top, right - left, bottom - top);
+        }
+
+        internal static Rectangle GetStableCropRegion(Rectangle original, RectangleD bounds, Size frameSize)
+        {
+            var target = Rectangle.Intersect(original, bounds.Floor());
+            if (target.Width <= 0 || target.Height <= 0) return original;
+
+            // Stabilizing a crop must not detach an already covered frame edge.
+            return Rectangle.FromLTRB(
+                original.Left == 0 ? original.Left : target.Left,
+                original.Top == 0 ? original.Top : target.Top,
+                original.Right == frameSize.Width ? original.Right : target.Right,
+                original.Bottom == frameSize.Height ? original.Bottom : target.Bottom);
+        }
+
+        internal void ApplyCropStabilization(OverlayData data, RectangleD[] bounds, Size subSample)
+        {
+            if (bounds == null) return;
+            var frameSize = GetVideoInfo().GetSize();
+            var planeSize = new Size(frameSize.Width / subSample.Width, frameSize.Height / subSample.Height);
+            void Apply(OverlayData layer, RectangleD bound, double tolerance)
+            {
+                if (tolerance <= 0 || layer.OverlayAngle != 0) return;
+                var old = layer.Overlay;
+                var crop = layer.OverlayCrop;
+                var size = layer.OverlayBaseSize;
+                var target = GetStableCropRegion(old, bound.Scale(1.0 / subSample.Width, 1.0 / subSample.Height), planeSize);
+                if (target == old) return;
+                var scaleX = (size.Width - crop.Left - crop.Right) / old.Width;
+                var scaleY = (size.Height - crop.Top - crop.Bottom) / old.Height;
+                layer.OverlayCrop = RectangleD.FromLTRB(
+                    crop.Left + (target.Left - old.Left) * scaleX,
+                    crop.Top + (target.Top - old.Top) * scaleY,
+                    crop.Right + (old.Right - target.Right) * scaleX,
+                    crop.Bottom + (old.Bottom - target.Bottom) * scaleY);
+                layer.Overlay = target;
+            }
+            Apply(data, bounds[0], CropStabilization);
+            for (var i = 0; i < data.ExtraClips.Count; i++)
+                Apply(data.ExtraClips[i], bounds[i + 1], ExtraClips[i].CropStabilization);
+            data.ActiveArea = data.ExtraClips.Select(p => p.Overlay)
+                .Aggregate(Rectangle.Union(data.Source, data.Overlay), Rectangle.Union);
+            data.ExtraClips.ForEach(p => p.ActiveArea = data.ActiveArea);
+        }
+
+        protected OverlayEngineFrame[] GetExtraOverlayInfo(int frame)
         {
             var ctx = contexts.First();
             return ExtraClips
@@ -722,20 +840,20 @@ namespace AutoOverlay
                 .ToArray();
         }
 
-        private OverlayEngineFrame AdaptOverlayInfo(OverlayEngineFrame engineFrame, Size overSize, RectangleD overCrop, bool invert = false)
+        protected OverlayEngineFrame AdaptOverlayInfo(OverlayEngineFrame engineFrame, Size overSize, RectangleD overCrop, bool invert = false)
         {
             var ctx = contexts.First();
-            return new OverlayEngineFrame(Adapt(engineFrame.Sequence), Adapt(engineFrame.KeyFrames));
+            return engineFrame with { Sequence = Adapt(engineFrame.Sequence), KeyFrames = Adapt(engineFrame.KeyFrames) };
 
             List<OverlayInfo> Adapt(List<OverlayInfo> list) => list
                 .Select(info => info
-                    .ScaleBySource(ctx.SourceInfo.Size, SourceCrop)
-                    .CropOverlay(overSize, overCrop))
+                    .ScaleBySource(invert ? overSize : ctx.SourceInfo.Size, SourceCrop)
+                    .CropOverlay(invert ? ctx.SourceInfo.Size : overSize, overCrop))
                 .Select(p => invert ? p.Invert() : p)
                 .ToList();
         }
 
-        private void RenderPreview(ref dynamic hybrid, OverlayContext ctx, List<OverlayInfo> history, List<OverlayInfo>[] extra)
+        protected void RenderPreview(ref dynamic hybrid, OverlayContext ctx, List<OverlayInfo> history, List<OverlayInfo>[] extra)
         {
             var previewWidth = Debug ? 3 : 4;
             var previewSize = (Size)(ctx.TargetInfo.Size.AsSpace() / previewWidth).Eval(p => p - p % 4);
@@ -849,7 +967,7 @@ namespace AutoOverlay
             -Math.Max(0, src.Bottom - over.Bottom)
         );
 
-        protected sealed override void Dispose(bool A_0)
+        protected override void Dispose(bool A_0)
         {
             srcDispose.Dispose();
             overlayDispose.Dispose();

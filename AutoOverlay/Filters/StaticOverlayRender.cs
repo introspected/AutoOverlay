@@ -1,8 +1,9 @@
-﻿using System.Drawing;
-using AutoOverlay;
+﻿using AutoOverlay;
 using AutoOverlay.AviSynth;
 using AutoOverlay.Overlay;
 using AvsFilterNet;
+using System.Drawing;
+using System.Linq;
 
 [assembly: AvisynthFilterClass(
     typeof(StaticOverlayRender),
@@ -15,7 +16,8 @@ using AvsFilterNet;
     "[MaskMode]b[Opacity]f[ColorAdjust]f[ColorBuckets]i[ColorDither]f[ColorExclude]i[ColorFramesCount]i[ColorFramesDiff]f" +
     "[AdjustChannels]s[GradientColor]f[ColorFrames]i*[ColorMatchTarget]c[Matrix]s[SourceMatrix]s[OverlayMatrix]s" +
     "[Upsize]s[Downsize]s[ChromaResize]s[Rotate]s[Preview]b[SourceName]s[OverlayName]s[Legend]i[Debug]b[Invert]b" +
-    "[Background]s[BackgroundClip]c[BlankColor]i[BackBalance]f[BackBlur]i[FullScreen]b[EdgeGradient]s[BitDepth]i",
+    "[Background]s[BackgroundClip]c[BlankColor]i[BackBalance]f[BackBlur]i[BackCoef]f[FullScreen]b[EdgeGradient]s[BitDepth]i" + 
+    "[SkipLayers]i*[CropStabilization]f",
     OverlayConst.DEFAULT_MT_MODE)]
 namespace AutoOverlay
 {
@@ -200,7 +202,7 @@ namespace AutoOverlay
         [AvsArgument]
         public override Clip BackgroundClip { get; protected set; }
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
         public override int BlankColor { get; protected set; } = -1;
 
         [AvsArgument(Min = -1, Max = 1)]
@@ -208,6 +210,9 @@ namespace AutoOverlay
 
         [AvsArgument(Min = 0, Max = 100)]
         public override int BackBlur { get; protected set; } = 15;
+
+        [AvsArgument(Min = 1, Max = 5)]
+        public override double BackCoef { get; protected set; } = 3;
 
         [AvsArgument]
         public override bool FullScreen { get; protected set; }
@@ -217,12 +222,17 @@ namespace AutoOverlay
 
         [AvsArgument(Min = 8, Max = 16)]
         public override int BitDepth { get; protected set; }
+        
+        [AvsArgument]
+        public override int[] SkipLayers { get; protected set; }
 
         public override int BorderControl { get; protected set; }
         public override double BorderMaxDeviation { get; protected set; }
         public override double ColorMaxDeviation { get; protected set; } = 1;
 
         private OverlayInfo overlaySettings;
+
+        protected Clip hybridBase;
 
         protected override void Initialize(AVSValue args)
         {
@@ -241,6 +251,30 @@ namespace AutoOverlay
             };
             base.Initialize(args);
         }
+
+        protected override void AfterInitialize()
+        {
+            base.AfterInitialize();
+            // Only the main transform is static. Extra clips carry independent,
+            // potentially changing geometry and must be rendered for their frame.
+            if (ExtraClips.Length > 0) return;
+            // History mode maintains its histogram window during per-frame rendering.
+            if (ColorFramesCount > 0 && ColorFrames.Length == 0 && !MaskMode &&
+                contexts.Any(p => p.AdjustColor)) return;
+            var ctx = contexts.First();
+            var frameInfo = GetOverlayInfo(0);
+            frameInfo = AdaptOverlayInfo(frameInfo, ctx.OverlayInfo.Size, OverlayCrop, Invert);
+            var info = frameInfo.Sequence.First();
+            StaticEnv.SetVar("current_frame", info.FrameNumber.ToAvsValue());
+            var extraFrames = GetExtraOverlayInfo(0);
+            hybridBase = base.RenderFrame(frameInfo, extraFrames);
+        }
+
+        protected override dynamic RenderFrame(OverlayEngineFrame frameInfo, OverlayEngineFrame[] extra) =>
+            hybridBase == null ? base.RenderFrame(frameInfo, extra) : hybridBase.Dynamic();
+
+        [AvsArgument(Min = 0)]
+        public override double CropStabilization { get; protected set; }
 
         protected override OverlayEngineFrame GetOverlayInfo(int n)
         {

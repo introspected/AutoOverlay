@@ -42,8 +42,8 @@ namespace AutoOverlay
                     new(default, YUVPlanes.PLANAR_V, 3, 4, 8)],
                 _ when space.HasFlag(ColorSpaces.CS_GENERIC_RGBP) => Planar(space.GetBitDepth(), YUVPlanes.PLANAR_R, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_B),
                 _ when space.HasFlag(ColorSpaces.CS_GENERIC_RGBAP) => Planar(space.GetBitDepth(), YUVPlanes.PLANAR_R, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_B, YUVPlanes.PLANAR_A),
-                _ when space.HasFlag(ColorSpaces.CS_RGB_TYPE | ColorSpaces.CS_INTERLEAVED) => Interleaved(3, space.GetBitDepth(), YUVPlanes.PLANAR_B, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_R),
-                _ when space.HasFlag(ColorSpaces.CS_RGBA_TYPE | ColorSpaces.CS_INTERLEAVED) => Interleaved(4, space.GetBitDepth(), YUVPlanes.PLANAR_B, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_R, YUVPlanes.PLANAR_A),
+                _ when space.HasFlag(ColorSpaces.CS_RGB_TYPE | ColorSpaces.CS_INTERLEAVED) => Interleaved(space.GetBitDepth(), YUVPlanes.PLANAR_B, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_R),
+                _ when space.HasFlag(ColorSpaces.CS_RGBA_TYPE | ColorSpaces.CS_INTERLEAVED) => Interleaved(space.GetBitDepth(), YUVPlanes.PLANAR_B, YUVPlanes.PLANAR_G, YUVPlanes.PLANAR_R, YUVPlanes.PLANAR_A),
                 _ when space.HasFlag(ColorSpaces.CS_GENERIC_Y) => Planar(space.GetBitDepth(), YUVPlanes.PLANAR_Y),
                 _ when space.HasFlag(ColorSpaces.CS_PLANAR) => Planar(space.GetBitDepth(), YUVPlanes.PLANAR_Y, YUVPlanes.PLANAR_U, YUVPlanes.PLANAR_V),
                 _ => []
@@ -79,8 +79,8 @@ namespace AutoOverlay
             [ChromaLocation.Bottom] = new Space(0.5, 1)
         };
 
-        public static PlaneChannel[] Interleaved(int channelCount, int depth, params YUVPlanes[] effectivePlanes) => Enumerable.Range(0, channelCount)
-            .Select(i => new PlaneChannel(default, effectivePlanes[i], i, channelCount, depth)).ToArray();
+        public static PlaneChannel[] Interleaved(int depth, params YUVPlanes[] effectivePlanes) => Enumerable.Range(0, effectivePlanes.Length)
+            .Select(i => new PlaneChannel(default, effectivePlanes[i], i, effectivePlanes.Length, depth)).ToArray();
 
         public static PlaneChannel[] Planar(int depth, params YUVPlanes[] planes) =>
             planes.Select(p => new PlaneChannel(p, p, 0, 1, depth)).ToArray();
@@ -160,7 +160,7 @@ namespace AutoOverlay
             var planeChannels = PlaneChannels[(int)colorSpace];
             var plane = planeChannels[0];
             if (yAlter != default && planeChannels.Length == 1 && plane.EffectivePlane == YUVPlanes.PLANAR_Y)
-                return [new PlaneChannel(plane.Plane, yAlter, plane.ChannelOffset, plane.PixelSize, plane.Depth)];
+                return [new(plane.Plane, yAlter, plane.ChannelOffset, plane.PixelSize, plane.Depth)];
             return planeChannels;
         }
 
@@ -375,11 +375,12 @@ namespace AutoOverlay
             ? clip
             : clip.Dynamic().Invoke("Extract" + plane.GetLetter());
 
-        public static dynamic InitClip(dynamic clip, Size size, int color, string pixelType = null) => InitClip(clip, size.Width, size.Height, color, pixelType);
+        public static dynamic InitClip(dynamic clip, Size? size, int color, string pixelType = null) => InitClip(clip, size?.Width, size?.Height, color, pixelType);
 
-        public static dynamic InitClip(dynamic clip, int width, int height, int color, string pixelType = null)
+        public static dynamic InitClip(dynamic clip, int? width = null, int? height = null, int? color = 0, string pixelType = null)
         {
-            return ((Clip)clip).GetVideoInfo().IsRGB()
+            var isRgb = pixelType == null ? ((Clip)clip).GetVideoInfo().IsRGB() : pixelType.ParseColorSpace().IsRgb();
+            return isRgb
                 ? clip.BlankClip(width: width, height: height, color: color, pixel_type: pixelType)
                 : clip.BlankClip(width: width, height: height, color_yuv: color, pixel_type: pixelType);
         }
@@ -391,6 +392,13 @@ namespace AutoOverlay
         public static dynamic GetSolidClip(Clip clip, int level) => clip.GetVideoInfo().IsRGB()
             ? clip.Dynamic().BlankClip(color: (level << 16) + (level << 8) + level)
             : clip.Dynamic().BlankClip(color_yuv: (level << 16) + 0x8080);
+
+        public static dynamic GetLumaMask(Clip template, bool white, Size? size = null)
+        {
+            var vi = template.GetVideoInfo().pixel_type;
+            var pixelType = vi.IsRealPlanar() ? ColorSpaces.CS_Y8.ChangeBitDepth(vi.GetBitDepth()).GetName() : null;
+            return InitClip(template.Dynamic(), color: white ? 0xFFFFFF : 0, size: size, pixelType: pixelType);
+        }
 
         public static Clip ROI(this Clip clip, Rectangle roi) => clip.Dynamic().Crop(roi.X, roi.Y, roi.Width, roi.Height);
 
@@ -466,5 +474,14 @@ namespace AutoOverlay
             ChromaLocation.Bottom_Left => "bottom_left",
             ChromaLocation.Bottom => "bottom"
         };
+
+        public static int ExtractColor(this YUVPlanes plane, int color)
+        {
+            if (plane == YUVPlanes.PLANAR_U)
+                color <<= 8;
+            else if (plane == YUVPlanes.PLANAR_V)
+                color <<= 16;
+            return color & 0xFFFFFF;
+        }
     }
 }

@@ -6,7 +6,7 @@ using AvsFilterNet;
 [assembly: AvisynthFilterClass(
     typeof(OverlayClip),
     nameof(OverlayClip),
-    "cc[mask]c[Crop]c[Opacity]f[ChromaLocation]s[Matrix]s[Minor]b[Color]i[Name]s[Debug]b",
+    "cc[mask]c[Crop]c[Opacity]f[ChromaLocation]s[Matrix]s[Minor]b[Color]i[Name]s[Debug]b[CropStabilization]f",
     OverlayConst.DEFAULT_MT_MODE)]
 namespace AutoOverlay
 {
@@ -41,6 +41,9 @@ namespace AutoOverlay
 
         [AvsArgument]
         public override bool Debug { get; protected set; }
+
+        [AvsArgument(Min = 0)]
+        public double CropStabilization { get; private set; }
 
         public OverlayEngineFrame GetOverlayInfo(int frameNumber)
         {

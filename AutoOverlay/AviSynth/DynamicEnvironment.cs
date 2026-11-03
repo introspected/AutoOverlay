@@ -24,13 +24,13 @@ namespace AutoOverlay.AviSynth
 
         private static readonly ThreadLocal<Stack<DynamicEnvironment>> contexts;
 
-        private readonly Dictionary<Key, (AVSValue Value, Clip Clip, object Owner)> cache;
+        private Dictionary<Key, (AVSValue Value, Clip Clip, object Owner)> cache;
 
         private readonly ScriptEnvironment _env;
 
         private object owner;
 
-        private readonly HashSet<object> owners;
+        private HashSet<object> owners;
 
         public static dynamic Current => Env;
 
@@ -41,35 +41,33 @@ namespace AutoOverlay.AviSynth
         private readonly AVSValueCollector collector;
 
         private bool detached;
+        private bool disposed;
 
-        public static IEnumerable<object> Owners => Env.owners;
+        public static IEnumerable<object> Owners => Env.owners ??= [];
 
         public static void SetOwner(object owner)
         {
             Env.owner = owner;
             if (owner != null)
-                Env.owners.Add(owner);
+                (Env.owners ??= []).Add(owner);
         }
 
         public static void OwnerExpired(object owner)
         {
             if (owner == null) return;
-            Env.cache
-                .Where(p => p.Value.Owner == owner)
+            Env.cache?.Where(p => p.Value.Owner == owner)
                 .ToList()
                 .ForEach(pair =>
                 {
-                    pair.Value.Value.Dispose();
                     pair.Value.Clip?.Dispose();
+                    pair.Value.Value.Dispose();
                     Env.cache.Remove(pair.Key);
                 });
-            Env.owners.Remove(owner);
+            Env.owners?.Remove(owner);
         }
 
-        ~DynamicEnvironment()
-        {
-            DisposeImpl();
-        }
+        // Collections belong to the host thread. They cannot be unwound from
+        // the GC finalizer thread (or after its ThreadLocal has been finalized).
 
         public DynamicEnvironment Attach()
         {
@@ -94,7 +92,7 @@ namespace AutoOverlay.AviSynth
 
         public void DisposeImpl()
         {
-            if (Clip != null)
+            if (disposed || Clip != null)
                 return;
             if (detached)
             {
@@ -103,7 +101,8 @@ namespace AutoOverlay.AviSynth
             }
             while (contexts.IsValueCreated && contexts.Value.Count > 0)
             {
-                var ctx = Detach();
+                var ctx = contexts.Value.Pop();
+                ctx.detached = true;
                 ctx.DisposeInstance();
 
                 if (ctx == this)
@@ -113,14 +112,19 @@ namespace AutoOverlay.AviSynth
 
         protected void DisposeInstance()
         {
+            if (disposed) return;
+            disposed = true;
             owner = null;
-            owners.Clear();
-            foreach (var val in cache.Values)
+            owners?.Clear();
+            if (cache != null)
             {
-                val.Clip?.Dispose();
-                val.Value.Dispose();
+                foreach (var val in cache.Values)
+                {
+                    val.Clip?.Dispose();
+                    val.Value.Dispose();
+                }
+                cache.Clear();
             }
-            cache.Clear();
             collector?.Dispose();
         }
 
@@ -128,8 +132,6 @@ namespace AutoOverlay.AviSynth
 
         public DynamicEnvironment(ScriptEnvironment env, bool collected = true)
         {
-            cache = new();
-            owners = [];
             contexts.Value.Push(this);
             _env = env;
             if (collected)
@@ -141,6 +143,8 @@ namespace AutoOverlay.AviSynth
         internal DynamicEnvironment(Clip clip)
         {
             Clip = clip;
+            // This wrapper owns no context resources; Clip manages its own lifetime.
+            GC.SuppressFinalize(this);
         }
 
         public VideoFrame this[int n] => Clip?.GetFrame(n, Env);
@@ -180,7 +184,7 @@ namespace AutoOverlay.AviSynth
                         Clip = ((ScriptEnvironment)Env).Invoke("Cache", Clip.ToAvsValue()).AsClip();
                     }
                     Clip.SetCacheHints(CacheType.CACHE_SET_MIN_CAPACITY, 0);
-                    Clip.SetCacheHints(CacheType.CACHE_GET_MAX_CAPACITY, cacheLength);
+                    Clip.SetCacheHints(CacheType.CACHE_SET_MAX_CAPACITY, cacheLength);
                     Clip.SetCacheHints(CacheType.CACHE_GENERIC, cacheLength);
                     result = this;
                     return true;
@@ -212,7 +216,8 @@ namespace AutoOverlay.AviSynth
             };
 #endif
 
-            if (!Env.cache.TryGetValue(key, out var tuple))
+            (AVSValue Value, Clip Clip, object Owner) tuple = default;
+            if (Env.cache == null || !Env.cache.TryGetValue(key, out tuple))
             {
                 var avsArgList = args.Select(p => p.ToAvsValue()).ToArray();
                 using var avsArgs = new AVSValue(avsArgList);
@@ -224,8 +229,8 @@ namespace AutoOverlay.AviSynth
                     res = ((ScriptEnvironment)Env).Invoke("Cache", res);
                     clip = res.AsClip();
                     clip.SetCacheHints(CacheType.CACHE_SET_MIN_CAPACITY, 0);
-                    clip.SetCacheHints(CacheType.CACHE_GET_MAX_CAPACITY, 1);
-                    Env.cache[key] = tuple = (res, clip, Env.owner);
+                    clip.SetCacheHints(CacheType.CACHE_SET_MAX_CAPACITY, 1);
+                    (Env.cache ??= new())[key] = tuple = (res, clip, Env.owner);
                 }
                 else tuple = (res, null, Env.owner);
 #if DEBUG && TRACE

@@ -32,19 +32,21 @@ namespace AutoOverlayTests
         [Test]
         public void TestParseSuccess()
         {
-            var warp = new Warp(2)
+            var warp = new Warp(3)
             {
                 [0] = new RectangleD(0, 0, -3, 0),
-                [1] = new RectangleD(1000, 500, 3, 4.4)
+                [1] = new RectangleD(1000, 500, 3, 4.4),
+                [2] = new RectangleD(0, 500, 0, -0.125)
             };
             Assert.IsTrue(Warp.TryParse(warp.ToString(), out var parsed));
             Assert.AreEqual(warp, parsed);
         }
 
-        [Test]
-        public void TestParseFail()
+        [TestCase("1,2 [3,3]; 3,1 [1,2]")]
+        [TestCase("1,2 [3,3], 3,1 [1,2]; 5,6 [0,1]")]
+        public void TestParseFail(string text)
         {
-            Assert.IsFalse(Warp.TryParse("1,2 [3,3], 3,1 [1,2]", out var parsed));
+            Assert.IsFalse(Warp.TryParse(text, out _));
         }
     }
 }

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Linq;
 
 namespace AutoOverlay.Overlay
@@ -7,25 +8,38 @@ namespace AutoOverlay.Overlay
     public sealed class OverlayCache(OverlayEngine engine)
     {
         private readonly ConcurrentDictionary<IKey, OverlayInfo> cache = new();
+        private int n;
 
         public void NextFrame(int n, int length)
         {
+            this.n = n;
             var limit = length + 1;
             foreach (var key in cache.Keys.Where(p => Math.Abs(p.Frame - n) > limit))
                 cache.TryRemove(key, out _);
         }
 
-        public bool IsAligned(int frame, Warp warp = null) => cache.ContainsKey(new AlignKey(frame, warp));
-
-        public bool IsScanned(int frame, OverlayInfo precursor) => cache.ContainsKey(new ScanKey(frame, precursor));
-
-        public bool IsRepeated(int frame, OverlayInfo reference) => cache.ContainsKey(new RepeatKey(frame, reference));
-
         public OverlayInfo Align(int frame, Warp warp = null) => Update(
-            new AlignKey(frame, warp),
+            new AlignKey(frame, warp ?? Warp.Empty),
             _ => engine.AutoAlign(frame, engine.GetConfigs(), warp),
             (_, info) => (new RepeatKey(frame, info), info),
-            (_, info) => (new ScanKey(frame, info), info));
+            (_, info) => (new ScanKey(frame, info), info),
+            (_, info) => (new DraftKey(frame), info));
+
+        public OverlayInfo Draft(int frame) => Update(new DraftKey(frame), _ =>
+        {
+            // With color adjustment an intervening stat write can change the input to Align.
+            if (engine.ColorAdjust == -1 && engine.Configs.All(p => p.Subpixel == 0 && p.Branches == 1))
+            {
+                var result = engine.AutoAlign(frame, engine.GetConfigs());
+                cache.TryAdd(new AlignKey(frame, Warp.Empty), result);
+                return result;
+            }
+            return engine.AutoAlign(frame, engine.GetConfigs().Peek(p =>
+            {
+                p.Subpixel = 0;
+                p.Branches = 1;
+            }));
+        });
 
         public OverlayInfo Repeat(OverlayInfo reference, int frame)
         {
@@ -37,17 +51,12 @@ namespace AutoOverlay.Overlay
                     _ => engine.RepeatImpl(reference, frame));
         }
 
+        // Only cache the measured search. A forward Scan does not establish
+        // the reverse optimum: its precursor may still be a held transform.
         public OverlayInfo Scan(OverlayInfo precursor, int frame) => Update(
             new ScanKey(frame, precursor),
             _ => engine.ScanImpl(precursor, frame),
-            (_, info) => (new RepeatKey(frame, info), info),
-            (_, info) => (new ScanKey(precursor.FrameNumber, info), precursor));
-
-        public OverlayInfo LegacyScan(OverlayInfo precursor, int frame) => Update(
-            new ScanKey(frame, precursor),
-            _ => engine.PanScanImpl(precursor, frame),
-            (_, info) => (new RepeatKey(frame, info), info),
-            (_, info) => (new ScanKey(precursor.FrameNumber, info), precursor));
+            (_, info) => (new RepeatKey(frame, info), info));
 
         private OverlayInfo Update<TKey>(
         TKey key,
@@ -56,8 +65,11 @@ namespace AutoOverlay.Overlay
         {
             var value = cache.GetOrAdd(key, _ =>
             {
-                engine.Log(key.ToString);
-                return function(key);
+                engine.Log(() => $"{n}: {key}");
+                var watch = string.IsNullOrEmpty(engine.DebugLog) ? null : Stopwatch.StartNew();
+                var info = function(key);
+                if (watch != null) engine.WriteDebugLog(typeof(TKey).Name, key.Frame, info, watch.Elapsed);
+                return info;
             }).Clone().Also(p => p.FrameNumber = key.Frame);
             foreach (var func in extras)
             {
@@ -73,6 +85,8 @@ namespace AutoOverlay.Overlay
         }
 
         sealed record AlignKey(int Frame, Warp Warp) : IKey;
+
+        sealed record DraftKey(int Frame) : IKey;
 
         sealed record RepeatKey(int Frame, OverlayInfo Reference) : IKey;
 

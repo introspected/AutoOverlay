@@ -14,7 +14,7 @@ namespace AutoOverlay.Overlay
         public Rectangle LeftBottom { get; }
 
 
-        internal OverlayDifference(Rectangle a, Rectangle b)
+        public OverlayDifference(Rectangle a, Rectangle b)
         {
             var union = Rectangle.Union(a, b);
             var intersection = Rectangle.Intersect(a, b);
@@ -35,15 +35,17 @@ namespace AutoOverlay.Overlay
             LeftBottom = Calculate(p => new Point(p.X, p.Y + p.Height));
         }
 
-        private OverlayDifference(OverlayDifference first, OverlayDifference second)
+        private OverlayDifference(OverlayDifference first, OverlayDifference second, Func<Rectangle, Rectangle, Rectangle> aggregate)
         {
-            LeftTop = Rectangle.Union(first.LeftTop, second.LeftTop);
-            RightTop = Rectangle.Union(first.RightTop, second.RightTop);
-            RightBottom = Rectangle.Union(first.RightBottom, second.RightBottom);
-            LeftBottom = Rectangle.Union(first.LeftBottom, second.LeftBottom);
+            LeftTop = aggregate.Invoke(first.LeftTop, second.LeftTop);
+            RightTop = aggregate.Invoke(first.RightTop, second.RightTop);
+            RightBottom = aggregate.Invoke(first.RightBottom, second.RightBottom);
+            LeftBottom = aggregate.Invoke(first.LeftBottom, second.LeftBottom);
         }
 
-        public static OverlayDifference Union(OverlayDifference first, OverlayDifference second) => new(first, second);
+        public static OverlayDifference Union(OverlayDifference first, OverlayDifference second) => new(first, second, Rectangle.Union);
+
+        public static OverlayDifference Intersect(OverlayDifference first, OverlayDifference second) => new(first, second, Rectangle.Intersect);
 
         public IEnumerator<Rectangle> GetEnumerator()
         {

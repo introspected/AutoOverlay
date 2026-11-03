@@ -19,6 +19,7 @@ namespace AutoOverlay.Overlay
         public int Index { get; private set; }
         public Rectangle ActiveArea { get; }
         public OverlayData Data { get; }
+        public int BitDepth { get; }
 
         public bool Rotation => !Source && Data.OverlayAngle != 0;
 
@@ -36,17 +37,24 @@ namespace AutoOverlay.Overlay
                 var extraInfos = extraEngineFrames.Select(p => p.Sequence).ToArray();
                 lumaData = OverlayMapper.For(frameNumber, ctx.Input.Scale(ctx.SubSample), engineFrame.Sequence, ctx.Render.Stabilization, extraInfos).GetOverlayData();
             }
+            var cropBounds = ctx.Render.GetStableCropBounds(frameNumber, ctx, engineFrame, extraEngineFrames);
+            ctx.Render.ApplyCropStabilization(data, cropBounds, ctx.SubSample);
+            if (lumaData != null)
+                ctx.Render.ApplyCropStabilization(lumaData, cropBounds, new Size(1, 1));
             var layers = new List<OverlayLayer>(2 + ctx.ExtraClips.Count)
             {
-                new(data, true, ctx.Source, ctx.SourceMask, 1, ctx.Render, ctx, lumaData, mainEngineFrame, ctx.SubSample)
+                new(data, true, ClipOrMask(ctx.Source, ctx.SourceMask), ctx.SourceMask, 1, ctx.Render, ctx, lumaData, mainEngineFrame, ctx.SubSample)
             };
             var extraLayers = ctx.ExtraClips
-                .Select((tuple, i) => new OverlayLayer(data.ExtraClips[i], false, tuple.Clip, tuple.Mask, tuple.Opacity, ctx.Render, ctx, lumaData?.ExtraClips[i], mainExtraFrames[i], ctx.SubSample));
+                .Select((tuple, i) => new OverlayLayer(data.ExtraClips[i], false, ClipOrMask(tuple.Clip, tuple.Mask), tuple.Mask, tuple.Opacity, ctx.Render, ctx, lumaData?.ExtraClips[i], mainExtraFrames[i], ctx.SubSample));
             layers.AddRange(extraLayers);
-            layers.Insert(ctx.Render.OverlayOrder + 1, new(data, false, ctx.Overlay, ctx.OverlayMask, ctx.Render.Opacity, ctx.Render, ctx, lumaData, mainEngineFrame, ctx.SubSample));
+            layers.Insert(ctx.Render.OverlayOrder + 1, new(data, false, ClipOrMask(ctx.Overlay, ctx.OverlayMask), ctx.OverlayMask, ctx.Render.Opacity, ctx.Render, ctx, lumaData, mainEngineFrame, ctx.SubSample));
             for (var i = 0; i < layers.Count; i++)
                 layers[i].Index = i;
             return layers;
+
+            dynamic ClipOrMask(dynamic clip, dynamic mask) =>
+                !ctx.Plane.IsChroma() && ctx.Render.MaskMode && mask != null ? mask : clip; 
         }
 
         public static (OverlayLayer, OverlayLayer) GetLayerPair(OverlayContext ctx, OverlayInfo info, int index)
@@ -69,7 +77,7 @@ namespace AutoOverlay.Overlay
             {
                 SourceSize = ctx.SourceInfo.Size,
                 OverlaySize = isMainOver ? ctx.OverlayInfo.Size : ctx.ExtraClips[extraIndex].Info.Size,
-                TargetSize = ctx.SourceInfo.Size,
+                TargetSize = ctx.TargetInfo.Size,
                 FixedSource = true
             };
 
@@ -125,11 +133,9 @@ namespace AutoOverlay.Overlay
                 crop = data.OverlayCrop;
                 angle = data.OverlayAngle;
                 warp = data.OverlayWarp;
-                if (mask == null && angle != 0)
-                    mask = AvsUtils.InitClip(clip.Dynamic(), unrotated.Size, ctx.Plane.IsRgb() ? 0xFFFFFF : 0xFF8080);
             }
             var vi = clip.GetVideoInfo();
-            var bitDepth = vi.pixel_type.GetBitDepth();
+            BitDepth = vi.pixel_type.GetBitDepth();
             var size = vi.GetSize();
 
             var canvas = new Rectangle(Point.Empty, ctx.Input.TargetSize);
@@ -148,17 +154,18 @@ namespace AutoOverlay.Overlay
             dynamic Prepare(Clip clp, Warp warp) => render.ResizeRotate(clp, resizeFunc, render.Rotate, unrotated.Width, unrotated.Height, angle, crop, warp)?.ROI(roi);
 
             Clip = Prepare(clip, warp);
-            Mask = render.MaskMode ? null : Prepare(mask, warp);
+            Mask = Prepare(mask, warp);
             if (Rotation)
             {
-                Mask ??= WhiteMask = Prepare(AvsUtils.InitClip(clip.Dynamic(), unrotated.Size, ctx.Plane.IsRgb() ? 0xFFFFFF : 0xFF8080), Warp.Empty);
+                WhiteMask = Prepare(AvsUtils.GetLumaMask(Clip, true, unrotated.Size), Warp.Empty);
+                Mask ??= WhiteMask;
             }
             else
             {
-                WhiteMask = AvsUtils.GetBlankClip(Clip, true);
+                WhiteMask = AvsUtils.GetLumaMask(Clip, true);
             }
 
-            if (render.ColorAdjust < double.Epsilon && bitDepth != render.BitDepth)
+            if (render.ColorAdjust < double.Epsilon && BitDepth != render.BitDepth)
             {
                 Clip = Clip.ConvertBits(render.BitDepth);
             }

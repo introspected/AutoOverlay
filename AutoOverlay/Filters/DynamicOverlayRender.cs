@@ -14,7 +14,8 @@ using AvsFilterNet;
     "[MaskMode]b[Opacity]f[ColorAdjust]f[ColorBuckets]i[ColorDither]f[ColorExclude]i[ColorFramesCount]i[ColorFramesDiff]f" +
     "[ColorMaxDeviation]f[GradientColor]f[ColorFrames]i*[ColorMatchTarget]c[AdjustChannels]s[Matrix]s" +
     "[SourceMatrix]s[OverlayMatrix]s[Upsize]s[Downsize]s[ChromaResize]s[Rotate]s[Preview]b[SourceName]s[OverlayName]s[Legend]i" +
-    "[Debug]b[Invert]b[Background]s[BackgroundClip]c[BlankColor]i[BackBalance]f[BackBlur]i[FullScreen]b[EdgeGradient]s[BitDepth]i",
+    "[Debug]b[Invert]b[Background]s[BackgroundClip]c[BlankColor]i[BackBalance]f[BackBlur]i[BackCoef]f[FullScreen]b[EdgeGradient]s[BitDepth]i" + 
+    "[SkipLayers]i*[CropStabilization]f",
     OverlayConst.DEFAULT_MT_MODE)]
 namespace AutoOverlay
 {
@@ -197,7 +198,7 @@ namespace AutoOverlay
         [AvsArgument]
         public override Clip BackgroundClip { get; protected set; }
 
-        [AvsArgument]
+        [AvsArgument(Min = 0)]
         public override int BlankColor { get; protected set; } = -1;
 
         [AvsArgument(Min = -1, Max = 1)]
@@ -205,6 +206,9 @@ namespace AutoOverlay
 
         [AvsArgument(Min = 0, Max = 100)]
         public override int BackBlur { get; protected set; } = 15;
+
+        [AvsArgument(Min = 1, Max = 5)]
+        public override double BackCoef { get; protected set; } = 3;
 
         [AvsArgument]
         public override bool FullScreen { get; protected set; }
@@ -214,6 +218,12 @@ namespace AutoOverlay
 
         [AvsArgument(Min = 8, Max = 16)]
         public override int BitDepth { get; protected set; }
+
+        [AvsArgument]
+        public override int[] SkipLayers { get; protected set; }
+
+        [AvsArgument(Min = 0)]
+        public override double CropStabilization { get; protected set; }
 
         protected override OverlayEngineFrame GetOverlayInfo(int n)
         {

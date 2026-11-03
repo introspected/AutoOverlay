@@ -128,7 +128,7 @@ public class TransposeGridController<T>
             {
                 newValue = Convert.ChangeType(cellValue, prop.PropertyType);
             }
-            catch (FormatException ex)
+            catch (FormatException _)
             {
                 cell.Style.BackColor = Color.LightPink;
                 return;

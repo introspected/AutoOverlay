@@ -161,15 +161,21 @@ function aoTransitionScene(clip prev, clip next, int start, int end, int "length
 
 # Fix invalid color level near borders using ColorMatch filter
 # left, top, right, bottom params specified how much lines or columns need to fix
-# right and bottom are optional and equal to left and right by default
+# top is equal to left by default
+# right and bottom are equal to left and top by default
 # refLength (default 1) describes number of columns or lines after LTRB that will be used as color reference
+# gradient activates gradient color matching
 # segments (default 1) allows to split image into blocks and process them separatly with smooth transition to avoid invalid color adjustment when image is complicated
 # blur (default 0, max 1.5) makes nearest to edge pixels more smooth to avoid noise
 # dither - dithering level for ColorMatch filter
-function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "refLength", int "segments", float "blur", float "dither") {
+function aoBorders(clip clp, int left, int "top", int "right", int "bottom", float "recover", bool "gradient", int "refLength", int "segments", float "blur", float "dither") {
 
+    top = default(top, left)
 	right = default(right, left)
 	bottom = default(bottom, top)
+	recover = default(recover, 0)
+	gradient = default(gradient, false)
+	gradient = gradient ? 1000000 : 0
 	refLength = Default(refLength, 1)
 	segments = default(segments, 1)
 	blur = default(blur, 0)
@@ -187,16 +193,17 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
 	if (top > 0) {
         length = top + refLength
         crop = Height - length
-        resample = length > 6 ? "bicubic" : (length > 2 ? "bilinear" : "point")
+        resample = length > 2 ? "bilinear" : "point"
         canvas = Crop(0, 0, 0, crop%2 - crop)
         canvas = canvas.IsRgb() ? canvas : canvas.ConvertToYUV444(chromaresample = resample)
         target = canvas.Crop(0, 0, 0, refLength%2 - refLength)
         canvas = canvas.Crop(0, 0, 0, -crop%2)
-        gradient = NULL 
-        
+        mask = undefined() 
         stepSize = Width/(segments + 1)
-        blockSize = stepSize*2
-
+        if (recover > 0)
+        {
+            canvas = canvas.Overlay(canvas.Crop(0, top, 0, refLength).PointResize(canvas.Width, top), opacity = recover)
+        }
         for (i = 0, segments - 1) {
             segmentOffset = stepSize*i
             segment = canvas.Crop(stepSize*i, 0, -stepSize*(segments - i - 1), 0)
@@ -204,13 +211,13 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
             for (step = 0, top - 1) {
                 stepOffset = top - step - 1
                 sample = segment.Crop(0, stepOffset, 0, - step - refLength)
-                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i))
+                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i), gradient = gradient)
                 segment = segment.Overlay(adjusted, 0, stepOffset)
             }
             if (i == 1) {
-                gradient = OverlayMask(segment, left = stepSize, gradient = true)
+                mask = OverlayMask(segment, left = stepSize, gradient = true)
             }
-            target = i == 0 ? target.Overlay(segment, segmentOffset, 0) : target.Overlay(segment, segmentOffset, 0, mask = gradient)
+            target = i == 0 ? target.Overlay(segment, segmentOffset, 0) : target.Overlay(segment, segmentOffset, 0, mask = mask)
         }
         if (blur > 0) {
             target = target.Overlay(target.Blur(blur), mask = OverlayMask(target, bottom = top, gradient = true))
@@ -220,16 +227,17 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
 	if (bottom > 0) {
         length = bottom + refLength
         crop = Height - length
-        resample = length > 6 ? "bicubic" : (length > 2 ? "bilinear" : "point")
+        resample = length > 2 ? "bilinear" : "point"
         canvas = Crop(0, crop - crop%2, 0, 0)
         canvas = canvas.IsRgb() ? canvas : canvas.ConvertToYUV444(chromaresample = resample)
         target = canvas.Crop(0, refLength - refLength%2, 0, 0)
         canvas = canvas.Crop(0, crop%2, 0, 0)
-        gradient = NULL 
-        
+        mask = undefined()
         stepSize = Width/(segments + 1)
-        blockSize = stepSize*2
-
+        if (recover > 0)
+        {
+            canvas = canvas.Overlay(canvas.Crop(0, 0, 0, refLength).PointResize(canvas.Width, bottom), 0, refLength, opacity = recover)
+        }
         for (i = 0, segments - 1) {
             segmentOffset = stepSize*i
             segment = canvas.Crop(stepSize*i, 0, -stepSize*(segments - i - 1), 0)
@@ -237,14 +245,14 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
             for (step = 0, bottom - 1) {
                 stepOffset = bottom - step - 1
                 sample = segment.Crop(0, step + refLength, 0, -stepOffset)
-                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i))
+                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i), gradient = gradient)
                 segment = segment.Overlay(adjusted, 0, step + refLength)
             }
             if (i == 1) {
-                gradient = OverlayMask(segment, left = stepSize, gradient = true)
+                mask = OverlayMask(segment, left = stepSize, gradient = true)
             }
             y = target.Height - segment.Height
-            target = i == 0 ? target.Overlay(segment, segmentOffset, y) : target.Overlay(segment, segmentOffset, y, mask = gradient)
+            target = i == 0 ? target.Overlay(segment, segmentOffset, y) : target.Overlay(segment, segmentOffset, y, mask = mask)
         }
         if (blur > 0) {
             target = target.Overlay(target.Blur(blur), mask = OverlayMask(target, top = bottom, gradient = true))
@@ -254,16 +262,17 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
 	if (left > 0) {
         length = left + refLength
         crop = Width - length
-        resample = length > 4 ? "bicubic" : (length > 2 ? "bilinear" : "point")
+        resample = length > 2 ? "bilinear" : "point"
         canvas = Crop(0, 0, crop%2 - crop, 0)
         canvas = canvas.IsRgb() ? canvas : canvas.ConvertToYUV444(chromaresample = resample)
         target = canvas.Crop(0,0,-refLength + refLength%2,0)
         canvas = canvas.Crop(0, 0, -crop%2, 0)
-        gradient = NULL 
-        
+        mask = undefined()
         stepSize = Height/(segments + 1)
-        blockSize = stepSize*2
-
+        if (recover > 0)
+        {
+            canvas = canvas.Overlay(canvas.Crop(left, 0, refLength, 0).PointResize(left, canvas.Height), opacity = recover)
+        }
         for (i = 0, segments - 1) {
             segmentOffset = stepSize*i
             segment = canvas.Crop(0, stepSize*i, 0, -stepSize*(segments - i - 1))
@@ -271,13 +280,13 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
             for (step = 0, left - 1) {
                 stepOffset = left - step - 1
                 sample = segment.Crop(stepOffset, 0, -step - refLength, 0)
-                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i))
+                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i), gradient = gradient)
                 segment = segment.Overlay(adjusted, stepOffset)
             }
             if (i == 1) {
-                gradient = OverlayMask(segment, top = stepSize, gradient = true)
+                mask = OverlayMask(segment, top = stepSize, gradient = true)
             }
-            target = i == 0 ? target.Overlay(segment, 0, segmentOffset) : target.Overlay(segment, 0, segmentOffset, mask = gradient)
+            target = i == 0 ? target.Overlay(segment, 0, segmentOffset) : target.Overlay(segment, 0, segmentOffset, mask = mask)
         }
         if (blur > 0) {
             target = target.Overlay(target.Blur(blur), mask = OverlayMask(target, right = left, gradient = true))
@@ -287,16 +296,17 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
 	if (right > 0) {
         length = right + refLength
         crop = Width - length
-        resample = length > 4 ? "bicubic" : (length > 2 ? "bilinear" : "point")
+        resample = length > 2 ? "bilinear" : "point"
         canvas = Crop(crop - crop%2, 0, 0, 0)
         canvas = canvas.IsRgb() ? canvas : canvas.ConvertToYUV444(chromaresample = resample)
         target = canvas.Crop(refLength - refLength%2, 0, 0, 0)
         canvas = canvas.Crop(crop%2, 0, 0, 0)
-        gradient = NULL 
-        
+        mask = undefined()
         stepSize = Height/(segments + 1)
-        blockSize = stepSize*2
-
+        if (recover > 0)
+        {
+            canvas = canvas.Overlay(canvas.Crop(0, 0, refLength, 0).PointResize(right, canvas.Height), refLength, opacity = recover)
+        }
         for (i = 0, segments - 1) {
             segmentOffset = stepSize*i
             segment = canvas.Crop(0, stepSize*i, 0, -stepSize*(segments - i - 1))
@@ -304,14 +314,14 @@ function aoBorders(clip clp, int left, int top, int "right", int "bottom", int "
             for (step = 0, right - 1) {
                 stepOffset = right - step - 1
                 sample = segment.Crop(step + refLength, 0, -stepOffset, 0)
-                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i))
+                adjusted = sample.ColorMatch(reference, dither = dither, seed = BitAnd(13*step, 27*i), gradient = gradient)
                 segment = segment.Overlay(adjusted, step + refLength)
             }
             if (i == 1) {
-                gradient = OverlayMask(segment, top = stepSize, gradient = true)
+                mask = OverlayMask(segment, top = stepSize, gradient = true)
             }
             x = target.Width - segment.Width
-            target = i == 0 ? target.Overlay(segment, x, segmentOffset) : target.Overlay(segment, x, segmentOffset, mask = gradient)
+            target = i == 0 ? target.Overlay(segment, x, segmentOffset) : target.Overlay(segment, x, segmentOffset, mask = mask)
         }
         if (blur > 0) {
             target = target.Overlay(target.Blur(blur), mask = OverlayMask(target, left = right, gradient = true))
@@ -390,7 +400,7 @@ function aoInterpolateScene(clip clp, int inStart, int inEnd, int outStart, int 
 # Insert by default or replace with interpolated frame from the nearest with MVTools
 function aoInterpolateOne(clip clp, int frame, bool "insert", int "removeGrain") {
     clp    
-    insert = default(removeGrain, true)
+    insert = default(insert, true)
     removeGrain = default(removeGrain, 22)
     
     assert(frame > 0 && frame < FrameCount - 1, "frame should be greater than zero and less than clip length minus 1")
@@ -407,10 +417,10 @@ function aoExpand(clip mask, int pixels, string mode, float "blur") {
     blur = default(blur, 1.58)
     mask
     for (i = 0, pixels) {
-        Overlay(mask, 1, 0, mode = mode)
-        Overlay(mask, -1, 0, mode = mode)
-        Overlay(mask, 0, 1, mode = mode)
-        Overlay(mask, 0, -1, mode = mode)
+        Overlay(last, 1, 0, mode = mode)
+        Overlay(last, -1, 0, mode = mode)
+        Overlay(last, 0, 1, mode = mode)
+        Overlay(last, 0, -1, mode = mode)
         mask = last
     }
 	if (blur > 0) {

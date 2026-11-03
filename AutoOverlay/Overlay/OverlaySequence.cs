@@ -41,7 +41,7 @@ namespace AutoOverlay.Overlay
         public IEnumerable<OverlayInfo> GetNeighbours(int frameNumber, double diffTolerance, double rectangleTolerance, int length = int.MaxValue)
         {
             var main = sequence[frameNumber];
-            return new[] { -1, -1 }.SelectMany(sign =>
+            return new[] { -1, 1 }.SelectMany(sign =>
                 Enumerable.Range(1, length)
                     .Select(p => frameNumber + sign * p)
                     .TakeWhile(HasFrame)

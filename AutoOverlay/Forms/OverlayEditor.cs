@@ -895,7 +895,7 @@ namespace AutoOverlay.Forms
 
         private void btnPanScanFull_Click(object sender, EventArgs e)
         {
-            PanScan(Intervals.Where(p => p.Length >= Engine.BackwardFrames).ToList(), "Scan whole clip");
+            PanScan(Intervals, "Scan whole clip");
         }
 
         private void btnUpdateFrame_Click(object sender, EventArgs e)

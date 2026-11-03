@@ -23,6 +23,7 @@
     <Optimize>false</Optimize>
     <OutputPath>bin\Debug\</OutputPath>
     <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <LangVersion>latest</LangVersion>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
     <Prefer32Bit>false</Prefer32Bit>
@@ -33,22 +34,25 @@
     <OutputPath>bin\Release\</OutputPath>
     <DefineConstants>
     </DefineConstants>
+    <LangVersion>latest</LangVersion>
     <ErrorReport>prompt</ErrorReport>
-    <WarningLevel>4</WarningLevel>
+    <WarningLevel>0</WarningLevel>
     <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
   <PropertyGroup>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
   </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x64' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\x64\Release\</OutputPath>
+    <LangVersion>latest</LangVersion>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>0</WarningLevel>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
   <ItemGroup>
-    <Reference Include="AutoOverlayNative, Version=0.0.0.0, Culture=neutral, processorArchitecture=AMD64">
-      <SpecificVersion>False</SpecificVersion>
-      <HintPath>..\AutoOverlay\bin\Release\AutoOverlayNative.dll</HintPath>
-    </Reference>
-    <Reference Include="AvsFilterNet, Version=1.0.0.0, Culture=neutral, processorArchitecture=AMD64">
-      <SpecificVersion>False</SpecificVersion>
-      <HintPath>..\AutoOverlay\bin\Release\AvsFilterNet.dll</HintPath>
-    </Reference>
     <Reference Include="nunit.framework, Version=3.12.0.0, Culture=neutral, PublicKeyToken=2638cd05610744eb, processorArchitecture=MSIL">
       <HintPath>..\packages\NUnit.3.12.0\lib\net45\nunit.framework.dll</HintPath>
     </Reference>
@@ -64,9 +68,14 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="OverlayPredictorTest.cs" />
     <Compile Include="OverlayTest.cs" />
+    <Compile Include="AviSynthIntegrationTest.cs" />
+    <Compile Include="AviSynthLifetimeTest.cs" />
     <Compile Include="WarpTest.cs" />
     <Compile Include="DynamicEnvironmentTest.cs" />
+    <Compile Include="FilterUtilsTest.cs" />
+    <Compile Include="SceneClipCacheTest.cs" />
     <Compile Include="EnumTests.cs" />
     <Compile Include="FilterDescGenerator.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -75,6 +84,14 @@
     <Service Include="{82A7F48D-3B50-4B1E-B82E-3ADA8210C358}" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\AutoOverlayNative\AutoOverlayNative.vcxproj">
+      <Project>{901c78ba-c997-418d-90cc-3d5ee93ee220}</Project>
+      <Name>AutoOverlayNative</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\AvsFilterNet\AvsFilterNet\AvsFilterNet.vcxproj">
+      <Project>{6679c5bf-bd2a-454f-9a97-719a00cd5be0}</Project>
+      <Name>AvsFilterNet</Name>
+    </ProjectReference>
     <ProjectReference Include="..\AutoOverlay\AutoOverlay.csproj">
       <Project>{570fd8ee-8e77-4ab2-a985-ea566fd838f2}</Project>
       <Name>AutoOverlay</Name>

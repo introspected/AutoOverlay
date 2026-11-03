@@ -52,7 +52,13 @@ namespace AutoOverlay.Overlay
 
         public OverlayMapper ForFrame(int frameNumber)
         {
-            return new OverlayMapper(frameNumber, input, sequence, extraSequences, stabilization);
+            // Sequences are already scaled by the constructor; reuse them for neighbouring frames.
+            return this with
+            {
+                frameNumber = frameNumber,
+                main = sequence[frameNumber],
+                extra = extraSequences.Select(p => p[frameNumber]).ToArray()
+            };
         }
 
         public IEnumerable<OverlayMapper> GetNeighbours() => sequence
@@ -63,16 +69,33 @@ namespace AutoOverlay.Overlay
 
         public RectangleD GetCanvas()
         {
+            var candidates = GetCanvasCandidates(false);
+            var maxArea = candidates.Max(p => p.Area);
+            return candidates
+                .Where(p => Math.Abs(p.Area - maxArea) < OverlayConst.EPSILON)
+                .Aggregate((acc, c) => acc.Union(c))
+                .Let(rect => input.IgnoreAspectRatio || input.FixedSource
+                    ? rect : rect.Crop(input.TargetSize.GetAspectRatio(), GetCenter(main.SourceRectangle, main.OverlayRectangle)));
+        }
+
+        private Space GetCenter(RectangleD source, RectangleD overlay)
+        {
+            var balance = (input.OverlayBalance + Space.One) / 2;
+            return (source.Location + source.AsSpace() / 2) * balance.Remaining() +
+                   (overlay.Location + overlay.AsSpace() / 2) * balance;
+        }
+
+        private RectangleD[] GetCanvasCandidates(bool preserveSpare)
+        {
             if (input.FixedSource)
-                return main.SourceRectangle.Expand(input.TargetSize.GetAspectRatio());
+                return new[] { main.SourceRectangle.Expand(input.TargetSize.GetAspectRatio()) };
             var union = extra
+                .Where((_, i) => !input.ExtraClips[i].Minor)
                 .Select(p => p.Union)
                 .Aggregate(main.Union, (acc, rect) => acc.Union(rect));
 
             var canvas = input.IgnoreAspectRatio ? union : union.Expand(input.TargetSize.GetAspectRatio());
-            var balanceCoef = (input.OverlayBalance + Space.One) / 2;
-            var center = (main.SourceRectangle.Location + main.SourceRectangle.AsSpace() / 2) * balanceCoef.Remaining() +
-                         (main.OverlayRectangle.Location + main.OverlayRectangle.AsSpace() / 2) * balanceCoef;
+            var center = GetCenter(main.SourceRectangle, main.OverlayRectangle);
 
             // Outer bounds
             var borderShares = RectangleD.Difference(canvas, union, false).BorderShares;
@@ -119,7 +142,7 @@ namespace AutoOverlay.Overlay
                 foreach (var c in crops
                              .Where(p => p.LTRB().Any(p => p > RectangleD.EPSILON))
                              .Select(canvas.Crop)
-                             .Select(p => p.Crop(input.TargetSize.GetAspectRatio(), center))
+                             .Select(p => preserveSpare ? p : p.Crop(input.TargetSize.GetAspectRatio(), center))
                              .SelectMany(p => IterateCrop(p, limit)))
                 {
                     yield return c;
@@ -127,32 +150,114 @@ namespace AutoOverlay.Overlay
             }
 
 
-            var maxArea = IterateCrop(canvas, limit)
-                .Union(IterateCrop(canvas, RectangleD.Empty))
-                .Distinct()
-                .Max(p => p.Area);
-
-
             return IterateCrop(canvas, limit)
                 .Union(IterateCrop(canvas, RectangleD.Empty))
-                .Where(p => Math.Abs(p.Area - maxArea) < OverlayConst.EPSILON)
-                .Aggregate((acc, c) => acc.Union(c))
-                .Let(rect => input.IgnoreAspectRatio ? rect : rect.Crop(input.TargetSize.GetAspectRatio(), center));
+                .ToArray();
+        }
+
+        public RectangleD GetStabilizedCanvas()
+        {
+            if (stabilization.Length <= 0 || input.FixedSource) return GetCanvas();
+            var neighbours = GetNeighbours().ToArray();
+            if (neighbours.Length == 0) return GetCanvas();
+
+            // Keep the spare space until all neighbouring constraints have been intersected.
+            // Cropping each frame to the target aspect first would discard useful space on
+            // the other axis and force an unnecessary zoom.
+            var candidates = GetCanvasCandidates(true);
+            var shared = new List<RectangleD>();
+            foreach (var candidate in candidates) AddCanvasCandidate(shared, candidate);
+            var sharedSource = main.SourceRectangle;
+            var sharedOverlay = main.OverlayRectangle;
+            var previous = this;
+            var previousCandidates = candidates;
+            foreach (var neighbour in neighbours)
+            {
+                var neighbourCandidates = neighbour.HasSameCanvasGeometry(this) ? candidates :
+                    neighbour.HasSameCanvasGeometry(previous) ? previousCandidates : neighbour.GetCanvasCandidates(true);
+                if (!ReferenceEquals(neighbourCandidates, candidates) && !ReferenceEquals(neighbourCandidates, previousCandidates))
+                {
+                    var intersections = new List<RectangleD>();
+                    foreach (var current in shared)
+                        foreach (var candidate in neighbourCandidates)
+                            AddCanvasCandidate(intersections, RectangleD.Intersect(current, candidate));
+                    if (intersections.Count == 0) return GetCanvas();
+                    shared = intersections;
+                }
+                sharedSource = RectangleD.Intersect(sharedSource, neighbour.main.SourceRectangle);
+                sharedOverlay = RectangleD.Intersect(sharedOverlay, neighbour.main.OverlayRectangle);
+                previous = neighbour;
+                previousCandidates = neighbourCandidates;
+            }
+
+            // Anchor the crop to the common main-source geometry, not the current frame.
+            var center = sharedSource.Width > 0 && sharedSource.Height > 0 &&
+                         sharedOverlay.Width > 0 && sharedOverlay.Height > 0
+                ? GetCenter(sharedSource, sharedOverlay)
+                : shared[0].Location + shared[0].AsSpace() / 2;
+            var best = RectangleD.Empty;
+            var bestDistance = double.PositiveInfinity;
+            foreach (var candidate in shared)
+            {
+                var fitted = input.IgnoreAspectRatio ? candidate :
+                    candidate.Crop(input.TargetSize.GetAspectRatio(), center);
+                var delta = fitted.Location + fitted.AsSpace() / 2 - center;
+                var distance = delta.X * delta.X + delta.Y * delta.Y;
+                if (fitted.Area > best.Area + OverlayConst.EPSILON ||
+                    Math.Abs(fitted.Area - best.Area) < OverlayConst.EPSILON && distance < bestDistance)
+                {
+                    best = fitted;
+                    bestDistance = distance;
+                }
+            }
+            return best;
+        }
+
+        private static void AddCanvasCandidate(List<RectangleD> candidates, RectangleD candidate)
+        {
+            if (candidate.Width <= 0 || candidate.Height <= 0) return;
+            static bool Contains(RectangleD outer, RectangleD inner) =>
+                outer.Left <= inner.Left && outer.Top <= inner.Top &&
+                outer.Right >= inner.Right && outer.Bottom >= inner.Bottom;
+
+            // A contained alternative cannot produce a larger common viewport.
+            // Keep distinct crop alternatives separate: their bounding union may contain gaps.
+            for (var i = candidates.Count - 1; i >= 0; i--)
+            {
+                if (Contains(candidates[i], candidate)) return;
+                if (Contains(candidate, candidates[i])) candidates.RemoveAt(i);
+            }
+            candidates.Add(candidate);
+        }
+
+        private bool HasSameCanvasGeometry(OverlayMapper other)
+        {
+            static bool SameRectangle(RectangleD a, RectangleD b) =>
+                a.X == b.X && a.Y == b.Y && a.Width == b.Width && a.Height == b.Height;
+
+            if (!SameRectangle(main.SourceRectangle, other.main.SourceRectangle)) return false;
+            if (input.FixedSource) return true;
+            if (!SameRectangle(main.OverlayRectangle, other.main.OverlayRectangle)) return false;
+            for (var i = 0; i < extra.Length; i++)
+                if (!input.ExtraClips[i].Minor && !SameRectangle(extra[i].Union, other.extra[i].Union))
+                    return false;
+            return true;
+        }
+
+        internal (RectangleD Bounds, float Angle)[] GetOverlayRegions()
+        {
+            var canvas = GetStabilizedCanvas();
+            var coef = input.TargetSize.AsSpace() / canvas;
+            var target = new RectangleD(Space.Empty, input.TargetSize);
+            return new[] { main }.Concat(extra)
+                .Select(info => (RectangleD.Intersect(target,
+                    info.OverlayRectangle.Offset(-canvas.Location).Scale(coef)), info.Angle)).ToArray();
         }
 
         public OverlayData GetOverlayData()
         {
-            var canvas = GetCanvas();
-
-            // Stabilization
-            var neighbours = GetNeighbours();
-            canvas = neighbours
-                .Select(p => p.GetCanvas())
-                .Aggregate(canvas, RectangleD.Intersect)
-                .Crop(canvas.AspectRatio);
-
+            var canvas = GetStabilizedCanvas();
             var coef = input.TargetSize.AsSpace() / canvas;
-
             var offset = -canvas.Location;
             canvas = new RectangleD(Space.Empty, input.TargetSize);
 

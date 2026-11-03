@@ -10,7 +10,7 @@ namespace AutoOverlay
     [Serializable]
     public readonly struct RectangleD : IEquatable<RectangleD>
     {
-        public static readonly double EPSILON = OverlayConst.EPSILON;
+        public const double EPSILON = OverlayConst.EPSILON;
 
         private static readonly long MULT = (int) (1 / EPSILON);
 
@@ -177,10 +177,17 @@ namespace AutoOverlay
             if (!(obj is RectangleD)) return false;
             return Equals((RectangleD) obj);
         }
-        public bool Equals(RectangleD r)
+
+        public bool Equals(RectangleD r) => Equals(r, EPSILON);
+
+        public bool Equals(RectangleD r, double epsilon)
         {
-            return Math.Abs(X - r.X) < EPSILON && Math.Abs(Y - r.Y) < EPSILON &&
-                   Math.Abs(Width - r.Width) < EPSILON && Math.Abs(Height - r.Height) < EPSILON;
+            if (ltrb != r.ltrb) return false;
+            return ltrb
+                ? Math.Abs(Left - r.Left) < epsilon && Math.Abs(Top - r.Top) < epsilon &&
+                  Math.Abs(Right - r.Right) < epsilon && Math.Abs(Bottom - r.Bottom) < epsilon
+                : Math.Abs(X - r.X) < epsilon && Math.Abs(Y - r.Y) < epsilon &&
+                  Math.Abs(Width - r.Width) < epsilon && Math.Abs(Height - r.Height) < epsilon;
         }
 
         public static bool operator ==(RectangleD left, RectangleD right)
@@ -206,6 +213,7 @@ namespace AutoOverlay
                 hashCode = (hashCode * 397) ^ ((long)(MULT * Y)).GetHashCode();
                 hashCode = (hashCode * 397) ^ ((long)(MULT * Width)).GetHashCode();
                 hashCode = (hashCode * 397) ^ ((long)(MULT * Height)).GetHashCode();
+                hashCode = (hashCode * 397) ^ ltrb.GetHashCode();
                 return hashCode;
             }
         }
@@ -213,6 +221,17 @@ namespace AutoOverlay
         public RectangleD Expand(double aspectRatio)
         {
             if (AspectRatio > aspectRatio)
+            {
+                var height = Width / aspectRatio;
+                return new RectangleD(X, Y - (height - Height) / 2, Width, height);
+            }
+            var width = Height * aspectRatio;
+            return new RectangleD(X - (width - Width) / 2, Y, width, Height);
+        }
+
+        public RectangleD Shrink(double aspectRatio)
+        {
+            if (AspectRatio < aspectRatio)
             {
                 var height = Width / aspectRatio;
                 return new RectangleD(X, Y - (height - Height) / 2, Width, height);

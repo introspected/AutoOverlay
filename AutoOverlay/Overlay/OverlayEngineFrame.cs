@@ -9,6 +9,11 @@ namespace AutoOverlay
         List<OverlayInfo> Sequence,
         List<OverlayInfo> KeyFrames)
     {
+        // Optional trailer: scene boundaries are independent of the available stat history.
+        private const int SceneMarker = 0x43524F50;
+        public int SceneStart { get; init; } = -1;
+        public int SceneEnd { get; init; } = -1;
+
         public static OverlayEngineFrame FromFrame(VideoFrame frame)
         {
             unsafe
@@ -36,7 +41,10 @@ namespace AutoOverlay
                 var keyFrames = new List<OverlayInfo>(keyFramesCount);
                 for (var i = 0; i < keyFramesCount; i++)
                     keyFrames.Add(OverlayInfo.Read(reader));
-                return new OverlayEngineFrame(list, keyFrames);
+                var result = new OverlayEngineFrame(list, keyFrames);
+                if (stream.Length - stream.Position >= 12 && reader.ReadInt32() == SceneMarker)
+                    result = result with { SceneStart = reader.ReadInt32(), SceneEnd = reader.ReadInt32() };
+                return result;
             }
         }
 
@@ -57,6 +65,9 @@ namespace AutoOverlay
                 writer.Write(KeyFrames.Count);
                 foreach (var keyFrame in KeyFrames)
                     keyFrame.Write(writer);
+                writer.Write(SceneMarker);
+                writer.Write(SceneStart);
+                writer.Write(SceneEnd);
             }
         }
     }

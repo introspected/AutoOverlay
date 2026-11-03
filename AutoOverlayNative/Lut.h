@@ -20,7 +20,6 @@ public:
 		fixedColors = new std::vector(length, -1);
 		dynamicColors = new std::vector<std::vector<int>>(length);
 		dynamicWeights = new std::vector<std::vector<double>>(length);
-
 		pin_ptr<double> samplePtr = &sampleHistogram[0];
 		pin_ptr<double> refPtr = &referenceHistogram[0];
 		const auto sample = static_cast<double*>(samplePtr);
@@ -30,7 +29,8 @@ public:
 		const auto backIntensity = 1 - intensity;
 		const auto refMaxColor = refLength - 1;
 
-		double restPixels = 0, maxWeight = 0, sumWeight = 0;
+		double restPixels = sample[0];
+		double maxWeight = 0, sumWeight = 0;
 		for (int newColor = 0, oldColor = 0; newColor < refLength; newColor++)
 		{
 			auto refCount = reference[newColor];

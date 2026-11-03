@@ -9,7 +9,9 @@ namespace AutoOverlay
 {
     public class FileOverlayStat : IOverlayStat
     {
-        private readonly BufferedStream stream;
+        private const int FileExistsHResult = unchecked((int)0x80070050);
+
+        private readonly Stream stream;
         private readonly BinaryReader reader;
 
         private readonly Size srcSize, overSize;
@@ -26,7 +28,10 @@ namespace AutoOverlay
             reader = new BinaryReader(stream);
             var header = (byte) stream.ReadByte();
             if (header == 0 || header > OverlayConst.OVERLAY_FORMAT_VERSION)
+            {
+                reader.Dispose();
                 throw new AvisynthException("Unsupported stat file version");
+            }
             format = new OverlayStatFormat(header);
         }
 
@@ -35,12 +40,46 @@ namespace AutoOverlay
             this.srcSize = srcSize;
             this.overSize = overSize;
             this.statFile = statFile == null ? null : Path.GetFullPath(statFile);
-            stream = string.IsNullOrEmpty(statFile) ? 
-                new BufferedStream(new MemoryStream()) : 
-                new BufferedStream(new FileStream(statFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite));
-            reader = new BinaryReader(stream);
             format = new OverlayStatFormat(version);
+            var created = true;
+            if (string.IsNullOrEmpty(statFile))
+            {
+                stream = new BufferedStream(new MemoryStream());
+            }
+            else
+            {
+                try
+                {
+                    stream = new BufferedStream(new FileStream(statFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite));
+                }
+                catch (IOException ex) when (ex.HResult == FileExistsHResult)
+                {
+                    stream = new BufferedStream(new FileStream(statFile, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite));
+                    created = false;
+                }
+            }
+
+            reader = new BinaryReader(stream);
+            try
+            {
+                if (created)
+                {
+                    WriteHeader();
+                    stream.Flush();
+                }
+                else if (stream.Length > 0)
+                {
+                    CheckHeader();
+                }
+            }
+            catch
+            {
+                reader.Dispose();
+                throw;
+            }
         }
+
+        public CachedOverlayStat Cached() => new(this);
 
         public IEnumerable<OverlayInfo> Frames
         {
@@ -50,7 +89,6 @@ namespace AutoOverlay
                 {
                     if (stream.Length == 0)
                         yield break;
-                    CheckHeader();
                     for (var position = 1; position < stream.Length - 1; position += format.FrameSize)
                     {
                         stream.Position = position;
@@ -70,7 +108,6 @@ namespace AutoOverlay
                 {
                     if (stream.Length == 0)
                         return null;
-                    CheckHeader();
                     stream.Position = 1 + format.FrameSize * frameNumber;
                     if (stream.Position >= stream.Length)
                         return null;
@@ -108,10 +145,15 @@ namespace AutoOverlay
         {
             lock (stream)
             {
-                WriteHeader();
                 var writer = new BinaryWriter(stream);
+                var needsHeader = stream.Length == 0;
                 foreach (var info in frames)
                 {
+                    if (needsHeader)
+                    {
+                        WriteHeader();
+                        needsHeader = false;
+                    }
                     stream.Position = 1 + format.FrameSize * info.FrameNumber;
                     format.WriteFrame(writer, info);
                 }
@@ -121,9 +163,11 @@ namespace AutoOverlay
 
         private void WriteHeader()
         {
-            stream.Position = 0;
             if (stream.Length == 0)
+            {
+                stream.Position = 0;
                 stream.WriteByte(format.Version);
+            }
         }
 
         private void CheckHeader()

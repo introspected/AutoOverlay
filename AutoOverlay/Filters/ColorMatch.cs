@@ -200,11 +200,14 @@ namespace AutoOverlay
             VideoFrame input, VideoFrame output,
             Action<FramePlane, FramePlane, int> action)
         {
-            var n = Environment.ProcessorCount;
-            var inPlanes = new FramePlane(inPlaneChannel, input, true).Split(n);
-            var outPlanes = new FramePlane(outPlaneChannel, output, false).Split(n);
+            var inPlane = new FramePlane(inPlaneChannel, input, true);
+            var outPlane = new FramePlane(outPlaneChannel, output, false);
 
-            Parallel.ForEach(Enumerable.Range(0, n)
+            var n = Environment.ProcessorCount;
+            var inPlanes = inPlane.Split(n);
+            var outPlanes = outPlane.Split(n);
+
+            Parallel.ForEach(Enumerable.Range(0, inPlanes.Length)
                     .Select(i => new { inPlane = inPlanes[i], outPlane = outPlanes[i], Num = i }),
                 tuple => action(tuple.outPlane, tuple.inPlane, tuple.Num));
         }

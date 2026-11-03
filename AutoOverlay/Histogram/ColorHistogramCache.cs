@@ -129,19 +129,10 @@ namespace AutoOverlay.Histogram
                 var env = DynamicEnvironment.StaticEnv;
                 VideoFrame Read(Clip clip) => clip?.GetFrame(n, env);
 
-                VideoFrame sampleFrame = null, refFrame = null, sampleMaskFrame = null, refMaskFrame = null;
-
-                Parallel.Invoke(
-                    () =>
-                    {
-                        sampleFrame = Read(sample);
-                        sampleMaskFrame = Read(sampleMask);
-                    },
-                    () =>
-                    {
-                        refFrame = Read(reference);
-                        refMaskFrame = Read(referenceMask);
-                    });
+                VideoFrame sampleFrame = Read(sample),
+                    refFrame = Read(reference),
+                    sampleMaskFrame = Read(sampleMask),
+                    refMaskFrame = Read(referenceMask);
 
                 return Task.Factory.StartNew(() =>
                 {

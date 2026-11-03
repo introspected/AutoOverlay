@@ -144,7 +144,6 @@
   <ItemGroup>
     <ClInclude Include="CornerGradient.h" />
     <ClInclude Include="ColorTable.h" />
-    <ClInclude Include="DeterministicEngine.h" />
     <ClInclude Include="FramePlane.h" />
     <ClInclude Include="IInterpolator.h" />
     <ClInclude Include="Lut.h" />
@@ -167,11 +166,14 @@
     <ResourceCompile Include="App.rc" />
   </ItemGroup>
   <ItemGroup>
-    <Reference Include="AvsFilterNet">
-      <HintPath>..\AutoOverlay\bin\Release\AvsFilterNet.dll</HintPath>
-    </Reference>
     <Reference Include="System" />
     <Reference Include="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AvsFilterNet\AvsFilterNet\AvsFilterNet.vcxproj">
+      <Project>{6679c5bf-bd2a-454f-9a97-719a00cd5be0}</Project>
+      <ReferenceOutputAssembly>true</ReferenceOutputAssembly>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

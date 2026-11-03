@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using AutoOverlay.Overlay;
 using AvsFilterNet;
@@ -11,9 +12,18 @@ namespace AutoOverlay.AviSynth
 {
     public static class FilterUtils
     {
-        public sealed record PropertyMetadata(string Name, Type Type, AvsArgumentAttribute Attribute, MethodInfo Getter, MethodInfo Setter, string[] Values, HashSet<string> LowValues);
+        public sealed record PropertyMetadata(string Name, Type Type, AvsArgumentAttribute Attribute, MethodInfo Getter, MethodInfo Setter, string[] Values, HashSet<string> LowValues)
+        {
+            public Func<AvisynthFilter, object> GetValue { get; } = CreateGetter(Getter);
+            public Action<AvisynthFilter, object> SetValue { get; } = CreateSetter(Setter);
+        }
 
-        public sealed record FilterMetadata(PropertyMetadata[] Properties, string Name, int ParamCount, MethodInfo[] Clips);
+        public sealed record FilterMetadata(PropertyMetadata[] Properties, string Name, int ParamCount, MethodInfo[] Clips)
+        {
+            public Func<AvisynthFilter, object>[] ClipGetters { get; } = Properties
+                .Where(p => p.Type == typeof(Clip) || p.Type == typeof(Clip[]))
+                .Select(p => p.GetValue).ToArray();
+        }
 
         private static readonly ConcurrentDictionary<Type, FilterMetadata> FilterProperties = new();
 
@@ -50,8 +60,8 @@ namespace AutoOverlay.AviSynth
                     Type = p.Type,
                     Defined = argument.Defined(),
                     Attribute = p.Attribute,
-                    Setter = p.Setter,
-                    Getter = p.Getter,
+                    Setter = p.SetValue,
+                    Getter = p.GetValue,
                     AllowedValues = p.Values,
                     LowValues = p.LowValues,
                 };
@@ -64,14 +74,14 @@ namespace AutoOverlay.AviSynth
 
                 if (tuple.Type == typeof(Space))
                 {
-                    var defValue = tuple.Getter.Invoke(filter, null);
+                    var defValue = tuple.Getter(filter);
                     var defSpace = (Space)defValue;
                     var space = new Space(
                         tuple.Argument[0].AsFloat(tuple.Argument[1].AsFloat(defSpace.X)),
                         tuple.Argument[1].AsFloat(tuple.Argument[0].AsFloat(defSpace.Y)));
                     ValidateRange(tuple.QualifiedName + "X", tuple.Attribute, space.X);
                     ValidateRange(tuple.QualifiedName + "Y", tuple.Attribute, space.Y);
-                    tuple.Setter.Invoke(filter, [space]);
+                    tuple.Setter(filter, space);
                     continue;
                 }
 
@@ -82,7 +92,7 @@ namespace AutoOverlay.AviSynth
                     if (tuple.Type.IsArray)
                     {
                         var emptyArray = Array.CreateInstance(tuple.Type.GetElementType(), 0);
-                        tuple.Setter.Invoke(filter, [emptyArray]);
+                        tuple.Setter(filter, emptyArray);
                     }
                     continue;
                 }
@@ -108,34 +118,41 @@ namespace AutoOverlay.AviSynth
                         throw new AvisynthException($"{tuple.QualifiedName} contains {value} values but limit is {tuple.Attribute.Max}");
                     for (var i = 0; i < numFrames; i++)
                         col.Add(convert(i));
-                    tuple.Setter.Invoke(filter, [col]);
+                    tuple.Setter(filter, col);
                 }
 
                 if (value is Clip rect)
                 {
+                    // Geometry is copied; release its source clip as soon as it is read.
                     if (tuple.Type == typeof(Rectangle))
                     {
-                        tuple.Setter.Invoke(filter, [(Rectangle)ReadRect(rect, 0)]);
+                        using (rect)
+                            tuple.Setter(filter, (Rectangle)ReadRect(rect, 0));
                         continue;
                     }
 
                     if (tuple.Type == typeof(RectangleD))
                     {
-                        tuple.Setter.Invoke(filter, [ReadRect(rect, 0)]);
+                        using (rect)
+                            tuple.Setter(filter, ReadRect(rect, 0));
                         continue;
                     }
 
                     if (typeof(ICollection<Rectangle>).IsAssignableFrom(tuple.Type))
                     {
-                        InitCollection(i => (Rectangle)ReadRect(rect, i));
+                        using (rect)
+                            InitCollection(i => (Rectangle)ReadRect(rect, i));
                         continue;
                     }
 
                     if (typeof(ICollection<RectangleD>).IsAssignableFrom(tuple.Type))
                     {
-                        InitCollection(i => ReadRect(rect, i));
+                        using (rect)
+                            InitCollection(i => ReadRect(rect, i));
                         continue;
                     }
+                    if (filter is OverlayFilter ownerFilter)
+                        ownerFilter.Attach(rect);
                 }
 
                 if (value is Clip[] rects)
@@ -154,13 +171,11 @@ namespace AutoOverlay.AviSynth
                 }
 
                 ValidateRange(tuple.QualifiedName, tuple.Attribute, value);
-                if (filter is OverlayFilter overlayFilter && value is Clip supportClip)
+                if (filter is OverlayFilter && value is Clip supportClip)
                 {
-                    overlayFilter.Attach(supportClip);
                     if (typeof(SupportFilter).IsAssignableFrom(tuple.Type))
                     {
                         value = SupportFilter.FindFilter(tuple.Type, supportClip, 0);
-                        overlayFilter.Attach(supportClip);
                     }
 
                     if (typeof(SupportFilter[]).IsAssignableFrom(tuple.Type))
@@ -194,12 +209,12 @@ namespace AutoOverlay.AviSynth
                 if (tuple.Attribute.Percent)
                     value /= 100;
                 
-                tuple.Setter.Invoke(filter, [value]);
+                tuple.Setter(filter, (object)value);
             }
 
             var presets = from tuple in annotatedPropertiesWithArguments
                           where tuple.Type.IsEnum
-                          let value = (Enum)tuple.Getter.Invoke(filter, null)
+                          let value = (Enum)tuple.Getter(filter)
                           where value != null
                           let preset = Presets.Find(value, filter)
                           where preset != null
@@ -215,13 +230,13 @@ namespace AutoOverlay.AviSynth
                 {
                     var tuple = map[pair.Key];
                     if (!tuple.Defined)
-                        tuple.Setter.Invoke(filter, [pair.Value(filter)]);
+                        tuple.Setter(filter, pair.Value(filter));
                 }
             }
 
             foreach (var tuple in annotatedPropertiesWithArguments)
             {
-                if (tuple.Attribute.NotNull && tuple.Getter.Invoke(filter, null) == null)
+                if (tuple.Attribute.NotNull && tuple.Getter(filter) == null)
                     throw new AvisynthException($"{tuple.QualifiedName} is required but not defined");
             }
         }
@@ -280,8 +295,8 @@ namespace AutoOverlay.AviSynth
 
         public static void Dispose(AvisynthFilter filter)
         {
-            var props = GetFilterMetadata(filter.GetType()).Clips
-                .Select(p => p.Invoke(filter, null))
+            var props = GetFilterMetadata(filter.GetType()).ClipGetters
+                .Select(p => p(filter))
                 .Where(p => p != null);
             foreach (var prop in props)
             {
@@ -296,6 +311,49 @@ namespace AutoOverlay.AviSynth
                         break;
                 }
             }
+        }
+
+        private static Func<AvisynthFilter, object> CreateGetter(MethodInfo method)
+        {
+            if (method == null) return null;
+            var filter = Expression.Parameter(typeof(AvisynthFilter));
+            var call = Expression.Call(Expression.Convert(filter, method.DeclaringType), method);
+            var getter = Expression.Lambda<Func<AvisynthFilter, object>>(
+                Expression.Convert(call, typeof(object)), filter).Compile();
+            return instance =>
+            {
+                try { return getter(instance); }
+                catch (Exception ex) { throw new TargetInvocationException(ex); }
+            };
+        }
+
+        private static Action<AvisynthFilter, object> CreateSetter(MethodInfo method)
+        {
+            if (method == null) return null;
+            var valueType = method.GetParameters()[0].ParameterType;
+            var filter = Expression.Parameter(typeof(AvisynthFilter));
+            var value = Expression.Parameter(typeof(object));
+            var call = Expression.Call(Expression.Convert(filter, method.DeclaringType), method,
+                Expression.Convert(value, valueType));
+            var setter = Expression.Lambda<Action<AvisynthFilter, object>>(call, filter, value).Compile();
+            return (instance, argument) =>
+            {
+                // AVS integer arguments may initialize floating-point properties.
+                if (valueType == typeof(double))
+                {
+                    if (argument is int integer) argument = (double)integer;
+                    else if (argument is float single) argument = (double)single;
+                }
+                // Preserve reflection's other conversions and null-to-value-type behavior.
+                if (argument == null ? valueType.IsValueType && Nullable.GetUnderlyingType(valueType) == null
+                    : !valueType.IsInstanceOfType(argument))
+                {
+                    method.Invoke(instance, [argument]);
+                    return;
+                }
+                try { setter(instance, argument); }
+                catch (Exception ex) { throw new TargetInvocationException(ex); }
+            };
         }
 
         private static void ValidateRange(string propertyName, AvsArgumentAttribute attr, object value)

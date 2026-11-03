@@ -169,10 +169,13 @@
     <Compile Include="Overlay\OverlayEngineFrame.cs" />
     <Compile Include="Overlay\OverlayLayer.cs" />
     <Compile Include="Overlay\OverlayMapper.cs" />
+    <Compile Include="Overlay\OverlayPredictor.cs" />
+    <Compile Include="Overlay\OverlayPredictor.ResidualHistory.cs" />
     <Compile Include="Overlay\OverlaySequence.cs" />
     <Compile Include="Overlay\OverlayStabilization.cs" />
     <Compile Include="Core\Space.cs" />
     <Compile Include="Stat\FileOverlayStat.cs" />
+    <Compile Include="Stat\CachedOverlayStat.cs" />
     <Compile Include="Overlay\FrameInterval.cs" />
     <Compile Include="Filters\OverlayMask.cs" />
     <Compile Include="Filters\DynamicOverlayRender.cs" />

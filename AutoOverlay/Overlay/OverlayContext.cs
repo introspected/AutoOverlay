@@ -46,8 +46,8 @@ namespace AutoOverlay.Overlay
             Render = render;
             Plane = plane;
             AdjustColor = render.ColorAdjust > -double.Epsilon &&
-                          (string.IsNullOrEmpty(render.AdjustChannels) || 
-                           (render.AdjustChannels.ToUpper() + default(YUVPlanes).GetLetter()).Contains(plane.GetLetter()));
+                          ((string.IsNullOrEmpty(render.AdjustChannels) || 
+                           (render.AdjustChannels.ToUpper() + default(YUVPlanes).GetLetter()).Contains(plane.GetLetter())));
 
             SubSample = plane.IsChroma() ? render.ColorSpace.GetSubSample() : new Size(1, 1);
 
@@ -64,11 +64,11 @@ namespace AutoOverlay.Overlay
             Source = Static.Source.Dynamic();
             Overlay = Static.Overlay.Dynamic();
             
-            ExtraClips = Render.ExtraClips.Select(p => new ExtraClip
+            ExtraClips = Render.ExtraClips.Select((p,i) => new ExtraClip
             {
-                Clip = p.Clip.ExtractPlane(plane),
+                Clip = Render.PreparedExtraClips[i].ExtractPlane(plane),
                 Mask = PrepareMask(p.Mask, p.Clip.GetVideoInfo()),
-                Info = p.Clip.ExtractPlane(plane).GetVideoInfo(),
+                Info = Render.PreparedExtraClips[i].ExtractPlane(plane).GetVideoInfo(),
                 Opacity = p.Opacity,
                 Minor = p.Minor
             }).ToList();
@@ -77,7 +77,7 @@ namespace AutoOverlay.Overlay
             OverlayInfo = Static.Overlay.GetVideoInfo();
             BackgroundClip = Static.BackgroundClip?.Dynamic();
 
-            TargetInfo = render.GetVideoInfo();
+            TargetInfo = render.ColorMatchTarget == null ? render.GetVideoInfo() : Static.Source.GetVideoInfo();
 
             SourceMask = PrepareMask(Static.SourceMask, Static.SourceBase.GetVideoInfo());
             OverlayMask = PrepareMask(Static.OverlayMask, Static.OverlayBase.GetVideoInfo());
@@ -91,12 +91,7 @@ namespace AutoOverlay.Overlay
             DefaultColor = Plane.IsChroma() ? 0x808080 : isRgb ? 0 : 0x008080;
             if (render.BlankColor != -1)
             {
-                BlankColor = render.BlankColor >= 0 ? render.BlankColor : isRgb ? 0 : 0x008080;
-                if (Plane == YUVPlanes.PLANAR_U)
-                    BlankColor <<= 8;
-                else if (Plane == YUVPlanes.PLANAR_V)
-                    BlankColor <<= 16;
-                BlankColor &= 0xFFFFFF;
+                BlankColor = Plane.ExtractColor(render.BlankColor >= 0 ? render.BlankColor : isRgb ? 0 : 0x008080);
             }
 
             if (AdjustColor)

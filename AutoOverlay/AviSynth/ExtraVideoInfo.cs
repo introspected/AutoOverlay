@@ -15,6 +15,25 @@ namespace AutoOverlay.AviSynth
         public int FrameCount { get; }
         public VideoInfo Info { get; }
 
+        public ExtraVideoInfo(Size size, ColorSpaces colorSpace, int frameCount)
+        {
+            Size = size;
+            Width = size.Width;
+            Height = size.Height;
+            Area = Width * Height;
+            AspectRatio = (double) Width / Height;
+            ColorSpace = colorSpace;
+            FrameCount = frameCount;
+            if (ColorSpace.IsRealPlanar())
+            {
+                var chromaSize = new Size(
+                    Width / ColorSpace.GetWidthSubsample(),
+                    Height / ColorSpace.GetHeightSubsample());
+                Chroma = new ExtraVideoInfo(chromaSize, ColorSpaces.CS_Y8, frameCount);
+            }
+            else Chroma = this;
+        }
+        
         public ExtraVideoInfo(VideoInfo info)
         {
             Width = info.width;

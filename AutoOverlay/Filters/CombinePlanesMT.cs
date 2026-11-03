@@ -13,8 +13,6 @@ namespace AutoOverlay
     {
         private Input[] inputs;
 
-        private readonly bool oneFirst = false;
-
         public sealed override void Initialize(AVSValue args, ScriptEnvironment env)
         {
             var vi = Child.GetVideoInfo();
